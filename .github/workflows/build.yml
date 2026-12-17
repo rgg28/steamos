@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       gpu_driver:
-        description: "Controladores gráficos"
+        description: "Controlador gráfico"
         required: true
         type: choice
         default: all
@@ -45,6 +45,7 @@ jobs:
       LOCALE: ${{ inputs.locale_region }}
 
     steps:
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -77,7 +78,9 @@ jobs:
 
           mkdir -p work output
 
-          curl -fL --retry 5 --retry-delay 3 \
+          curl -fL \
+            --retry 5 \
+            --retry-delay 3 \
             "$BOOTSTRAP_URL" \
             -o work/arch-bootstrap.tar.zst
 
@@ -87,38 +90,51 @@ jobs:
         run: |
           set -euo pipefail
 
-          mkdir -p bootstrap
+          BOOTSTRAP="$GITHUB_WORKSPACE/bootstrap"
 
-          tar --use-compress-program=unzstd \
+          sudo rm -rf "$BOOTSTRAP"
+          sudo mkdir -p "$BOOTSTRAP"
+
+          test -f work/arch-bootstrap.tar.zst
+
+          sudo tar \
+            --use-compress-program=unzstd \
+            --no-same-owner \
             -xf work/arch-bootstrap.tar.zst \
-            -C bootstrap \
+            -C "$BOOTSTRAP" \
             --strip-components=1
 
-          test -x bootstrap/usr/bin/pacstrap
-          test -x bootstrap/usr/bin/arch-chroot
+          sudo test -x "$BOOTSTRAP/usr/bin/pacstrap"
+          sudo test -x "$BOOTSTRAP/usr/bin/arch-chroot"
 
-          sudo cp /etc/resolv.conf bootstrap/etc/resolv.conf
+          sudo mkdir -p \
+            "$BOOTSTRAP/mnt/target" \
+            "$BOOTSTRAP/etc/pacman.d"
 
-          sudo mkdir -p bootstrap/mnt/target
+          sudo cp /etc/resolv.conf "$BOOTSTRAP/etc/resolv.conf"
+
+          sudo chmod 755 "$BOOTSTRAP"
+          sudo chmod 755 "$BOOTSTRAP/usr"
+          sudo chmod 755 "$BOOTSTRAP/usr/bin"
+
+          echo "BOOTSTRAP=$BOOTSTRAP" >> "$GITHUB_ENV"
+
+          echo "Arch Bootstrap extraído correctamente."
 
       - name: Configure Arch repositories
         run: |
           set -euo pipefail
 
-          BOOTSTRAP="$PWD/bootstrap"
-
           sudo tee "$BOOTSTRAP/etc/pacman.d/mirrorlist" >/dev/null <<'EOF'
           Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
-          Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch
           EOF
 
           sudo sed -i \
-            '/^\[multilib\]/,/^Include/ s/^#//' \
+            '/^#\[multilib\]/,/^#Include/ s/^#//' \
             "$BOOTSTRAP/etc/pacman.conf"
 
-          sudo cp /etc/resolv.conf "$BOOTSTRAP/etc/resolv.conf"
-
-          sudo arch-chroot "$BOOTSTRAP" /bin/bash -euo pipefail -c '
+          sudo arch-chroot "$BOOTSTRAP" /bin/bash -c '
+            set -e
             pacman-key --init
             pacman-key --populate archlinux
             pacman -Sy --noconfirm archlinux-keyring
@@ -128,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          IMAGE="$PWD/output/$IMAGE_NAME"
+          IMAGE="$GITHUB_WORKSPACE/output/$IMAGE_NAME"
 
           truncate -s "$IMAGE_SIZE" "$IMAGE"
 
@@ -141,8 +157,7 @@ jobs:
           sudo parted -s "$LOOP" \
             mkpart ESP fat32 1MiB 513MiB
 
-          sudo parted -s "$LOOP" \
-            set 1 esp on
+          sudo parted -s "$LOOP" set 1 esp on
 
           sudo parted -s "$LOOP" \
             mkpart primary btrfs 513MiB 100%
@@ -174,14 +189,21 @@ jobs:
 
           sudo mount "$EFI_PART" /mnt/target/boot
 
+          # Hacer visible el sistema montado dentro del Bootstrap.
+          sudo mkdir -p "$BOOTSTRAP/mnt/target"
+
+          sudo mount --rbind \
+            /mnt/target \
+            "$BOOTSTRAP/mnt/target"
+
+          sudo mount --make-rslave "$BOOTSTRAP/mnt/target"
+
           echo "EFI_PART=$EFI_PART" >> "$GITHUB_ENV"
           echo "ROOT_PART=$ROOT_PART" >> "$GITHUB_ENV"
 
-      - name: Install Arch Linux Zen system
+      - name: Install Arch Linux with Zen kernel
         run: |
           set -euo pipefail
-
-          BOOTSTRAP="$PWD/bootstrap"
 
           sudo arch-chroot "$BOOTSTRAP" /bin/bash -s -- "$GPU_DRIVER" <<'CHROOT'
           set -euo pipefail
@@ -193,6 +215,7 @@ jobs:
             linux-zen
             linux-zen-headers
             linux-firmware
+
             amd-ucode
             intel-ucode
 
@@ -200,8 +223,8 @@ jobs:
             dosfstools
             parted
             cloud-guest-utils
-            sudo
 
+            sudo
             nano
             vim
             git
@@ -296,12 +319,12 @@ jobs:
               ;;
 
             *)
-              echo "GPU_DRIVER no válido: $GPU_DRIVER"
+              echo "Controlador gráfico no válido: $GPU_DRIVER"
               exit 1
               ;;
           esac
 
-          echo "Instalando kernel Linux Zen..."
+          echo "Instalando sistema base y kernel Linux Zen..."
 
           pacstrap -K /mnt/target \
             "${BASE_PKGS[@]}" \
@@ -312,8 +335,6 @@ jobs:
       - name: Configure installed system
         run: |
           set -euo pipefail
-
-          BOOTSTRAP="$PWD/bootstrap"
 
           sudo arch-chroot "$BOOTSTRAP" /bin/bash -s -- "$LOCALE" "$GPU_DRIVER" <<'CHROOT'
           set -euo pipefail
@@ -335,7 +356,9 @@ jobs:
           127.0.1.1 steamos-lite.localdomain steamos-lite
           EOF
 
-          ln -sf /usr/share/zoneinfo/America/Argentina/Buenos_Aires /etc/localtime
+          ln -sf \
+            /usr/share/zoneinfo/America/Argentina/Buenos_Aires \
+            /etc/localtime
 
           hwclock --systohc
 
@@ -349,9 +372,9 @@ jobs:
           KEYMAP=es
           EOF
 
-          mkdir -p /etc/systemd/system
-
-          useradd -m -G wheel,audio,video,input,storage,optical -s /bin/bash gamer
+          useradd -m \
+            -G wheel,audio,video,input,storage,optical \
+            -s /bin/bash gamer
 
           mkdir -p /etc/sudoers.d
 
@@ -368,8 +391,6 @@ jobs:
           ExecStart=-/sbin/agetty --autologin gamer --noclear %I $TERM
           EOF
 
-          mkdir -p /home/gamer
-
           cat > /home/gamer/.bash_profile <<'EOF'
           if [[ -z "$DISPLAY" && "$(tty)" == "/dev/tty1" ]]; then
               exec dbus-run-session -- gamescope -f -e -- steam -gamepadui
@@ -379,34 +400,17 @@ jobs:
           chown gamer:gamer /home/gamer/.bash_profile
           chmod 644 /home/gamer/.bash_profile
 
-          mkdir -p /etc/mkinitcpio.conf.d
-
           sed -i \
             's/^MODULES=.*/MODULES=(btrfs)/' \
             /etc/mkinitcpio.conf
 
           if [[ "$GPU_DRIVER" == "all" || "$GPU_DRIVER" == "nvidia" ]]; then
-              mkdir -p /etc/modprobe.d
+            mkdir -p /etc/modprobe.d
 
-              cat > /etc/modprobe.d/nvidia.conf <<'EOF'
+            cat > /etc/modprobe.d/nvidia.conf <<'EOF'
           options nvidia_drm modeset=1 fbdev=1
           EOF
           fi
-
-          mkdir -p /etc/pacman.d/hooks
-
-          cat > /etc/pacman.d/hooks/90-linux-zen-initramfs.hook <<'EOF'
-          [Trigger]
-          Operation = Install
-          Operation = Upgrade
-          Type = Package
-          Target = linux-zen
-
-          [Action]
-          Description = Regenerating Linux Zen initramfs...
-          When = PostTransaction
-          Exec = /usr/bin/mkinitcpio -P
-          EOF
 
           systemctl enable NetworkManager
           systemctl enable systemd-timesyncd
@@ -415,22 +419,17 @@ jobs:
           mkinitcpio -P
 
           TARGET
-
           CHROOT
 
-      - name: Configure Btrfs automatic expansion
+      - name: Configure automatic Btrfs expansion
         run: |
           set -euo pipefail
-
-          BOOTSTRAP="$PWD/bootstrap"
 
           sudo arch-chroot "$BOOTSTRAP" /bin/bash -s <<'CHROOT'
           set -euo pipefail
 
           arch-chroot /mnt/target /bin/bash <<'TARGET'
           set -euo pipefail
-
-          mkdir -p /usr/local/sbin
 
           cat > /usr/local/sbin/steamos-expand-root <<'EOF'
           #!/bin/bash
@@ -443,8 +442,8 @@ jobs:
           PKNAME="$(lsblk -n -o PKNAME "$ROOT_DEV")"
 
           if [[ -z "$PARTNUM" || -z "$PKNAME" ]]; then
-              echo "No se pudo identificar la partición raíz."
-              exit 1
+            echo "No se pudo identificar la partición raíz."
+            exit 1
           fi
 
           DISK="/dev/$PKNAME"
@@ -452,7 +451,6 @@ jobs:
           growpart "$DISK" "$PARTNUM" || true
 
           partprobe "$DISK" || true
-
           udevadm settle || true
 
           btrfs filesystem resize max /
@@ -477,14 +475,11 @@ jobs:
           systemctl enable steamos-expand-root.service
 
           TARGET
-
           CHROOT
 
       - name: Configure fstab and systemd-boot
         run: |
           set -euo pipefail
-
-          BOOTSTRAP="$PWD/bootstrap"
 
           ROOT_UUID="$(sudo blkid -s UUID -o value "$ROOT_PART")"
 
@@ -516,12 +511,13 @@ jobs:
           cat > /boot/loader/entries/steamos-lite.conf <<EOF
           title SteamOS Lite - Linux Zen
           linux /vmlinuz-linux-zen
+          initrd /amd-ucode.img
+          initrd /intel-ucode.img
           initrd /initramfs-linux-zen.img
           options root=UUID=${ROOT_UUID} rw rootfstype=btrfs
           EOF
 
           TARGET
-
           CHROOT
 
       - name: Validate installation
@@ -530,31 +526,33 @@ jobs:
 
           TARGET="/mnt/target"
 
-          test -f "$TARGET/boot/vmlinuz-linux-zen"
-          test -f "$TARGET/boot/initramfs-linux-zen.img"
+          sudo test -f "$TARGET/boot/vmlinuz-linux-zen"
+          sudo test -f "$TARGET/boot/initramfs-linux-zen.img"
 
-          test -f "$TARGET/boot/loader/loader.conf"
-          test -f "$TARGET/boot/loader/entries/steamos-lite.conf"
+          sudo test -f "$TARGET/boot/amd-ucode.img"
+          sudo test -f "$TARGET/boot/intel-ucode.img"
 
-          test -f "$TARGET/etc/fstab"
-          test -f "$TARGET/etc/hostname"
+          sudo test -f "$TARGET/boot/loader/loader.conf"
+          sudo test -f "$TARGET/boot/loader/entries/steamos-lite.conf"
 
-          sudo arch-chroot "$PWD/bootstrap" /bin/bash -c '
+          sudo test -f "$TARGET/etc/fstab"
+          sudo test -f "$TARGET/etc/hostname"
+
+          sudo arch-chroot "$BOOTSTRAP" /bin/bash -c '
             arch-chroot /mnt/target pacman -Q linux-zen
             arch-chroot /mnt/target pacman -Q linux-zen-headers
             arch-chroot /mnt/target pacman -Q gamescope
             arch-chroot /mnt/target pacman -Q steam
           '
 
-          echo "Instalación validada."
+          echo "Instalación validada correctamente."
 
       - name: Clean package caches
         run: |
           set -euo pipefail
 
           sudo rm -rf /mnt/target/var/cache/pacman/pkg/*
-          sudo rm -rf /mnt/target/var/log/*
-          sudo rm -rf bootstrap/var/cache/pacman/pkg/*
+          sudo rm -rf "$BOOTSTRAP/var/cache/pacman/pkg/*"
 
           sudo sync
 
@@ -563,7 +561,10 @@ jobs:
         run: |
           set +e
 
-          sudo umount -R /mnt/target/boot 2>/dev/null
+          if [ -n "${BOOTSTRAP:-}" ]; then
+            sudo umount -R "$BOOTSTRAP/mnt/target" 2>/dev/null
+          fi
+
           sudo umount -R /mnt/target 2>/dev/null
 
           if [ -n "${LOOP_DEVICE:-}" ]; then
