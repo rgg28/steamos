@@ -62,7 +62,7 @@ jobs:
 
       - name: Configurar Pacman e instalar sistema base mínimo
         run: |
-          echo 'Server = https://rackspace.com' | sudo tee root.x86_64/etc/pacman.d/mirrorlist
+          echo 'Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch' | sudo tee root.x86_64/etc/pacman.d/mirrorlist
           
           # Habilitar multilib (mínimo necesario para Steam)
           sudo sed -i '/\[multilib\]/,/Include/s/^#//' root.x86_64/etc/pacman.conf
