@@ -72,6 +72,9 @@ jobs:
             xz-utils \
             jq
 
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+
       - name: Download Arch Linux bootstrap
         run: |
           set -euo pipefail
@@ -95,8 +98,6 @@ jobs:
           sudo rm -rf "$BOOTSTRAP"
           sudo mkdir -p "$BOOTSTRAP"
 
-          test -f work/arch-bootstrap.tar.zst
-
           sudo tar \
             --use-compress-program=unzstd \
             --no-same-owner \
@@ -109,17 +110,24 @@ jobs:
 
           sudo mkdir -p \
             "$BOOTSTRAP/mnt/target" \
-            "$BOOTSTRAP/etc/pacman.d"
+            "$BOOTSTRAP/etc/pacman.d" \
+            "$BOOTSTRAP/var/cache/pacman/pkg"
 
           sudo cp /etc/resolv.conf "$BOOTSTRAP/etc/resolv.conf"
 
-          sudo chmod 755 "$BOOTSTRAP"
-          sudo chmod 755 "$BOOTSTRAP/usr"
-          sudo chmod 755 "$BOOTSTRAP/usr/bin"
+          # Bootstrap debe ser un punto de montaje.
+          sudo mount --bind "$BOOTSTRAP" "$BOOTSTRAP"
+
+          # La caché de Pacman tendrá su propio punto de montaje.
+          sudo mount --bind \
+            "$BOOTSTRAP/var/cache/pacman/pkg" \
+            "$BOOTSTRAP/var/cache/pacman/pkg"
 
           echo "BOOTSTRAP=$BOOTSTRAP" >> "$GITHUB_ENV"
 
-          echo "Arch Bootstrap extraído correctamente."
+          echo "Arch Bootstrap extraído y preparado."
+
+          rm -f work/arch-bootstrap.tar.zst
 
       - name: Configure Arch repositories
         run: |
@@ -133,11 +141,17 @@ jobs:
             '/^#\[multilib\]/,/^#Include/ s/^#//' \
             "$BOOTSTRAP/etc/pacman.conf"
 
+          sudo mkdir -p "$BOOTSTRAP/var/lib/pacman/sync"
+
+          sudo cp /etc/resolv.conf "$BOOTSTRAP/etc/resolv.conf"
+
           sudo arch-chroot "$BOOTSTRAP" /bin/bash -c '
-            set -e
+            set -euo pipefail
+
             pacman-key --init
             pacman-key --populate archlinux
-            pacman -Sy --noconfirm archlinux-keyring
+
+            echo "Keyring inicializado."
           '
 
       - name: Create GPT disk image
@@ -168,7 +182,7 @@ jobs:
           EFI_PART="${LOOP}p1"
           ROOT_PART="${LOOP}p2"
 
-          for i in $(seq 1 20); do
+          for i in $(seq 1 30); do
             if [ -b "$EFI_PART" ] && [ -b "$ROOT_PART" ]; then
               break
             fi
@@ -189,7 +203,7 @@ jobs:
 
           sudo mount "$EFI_PART" /mnt/target/boot
 
-          # Hacer visible el sistema montado dentro del Bootstrap.
+          # Compartir el sistema de archivos con el Bootstrap.
           sudo mkdir -p "$BOOTSTRAP/mnt/target"
 
           sudo mount --rbind \
@@ -319,12 +333,16 @@ jobs:
               ;;
 
             *)
-              echo "Controlador gráfico no válido: $GPU_DRIVER"
+              echo "GPU_DRIVER no válido: $GPU_DRIVER"
               exit 1
               ;;
           esac
 
-          echo "Instalando sistema base y kernel Linux Zen..."
+          echo "Actualizando bases de paquetes..."
+
+          pacman -Sy --noconfirm
+
+          echo "Instalando Linux Zen..."
 
           pacstrap -K /mnt/target \
             "${BASE_PKGS[@]}" \
@@ -511,8 +529,6 @@ jobs:
           cat > /boot/loader/entries/steamos-lite.conf <<EOF
           title SteamOS Lite - Linux Zen
           linux /vmlinuz-linux-zen
-          initrd /amd-ucode.img
-          initrd /intel-ucode.img
           initrd /initramfs-linux-zen.img
           options root=UUID=${ROOT_UUID} rw rootfstype=btrfs
           EOF
@@ -529,9 +545,6 @@ jobs:
           sudo test -f "$TARGET/boot/vmlinuz-linux-zen"
           sudo test -f "$TARGET/boot/initramfs-linux-zen.img"
 
-          sudo test -f "$TARGET/boot/amd-ucode.img"
-          sudo test -f "$TARGET/boot/intel-ucode.img"
-
           sudo test -f "$TARGET/boot/loader/loader.conf"
           sudo test -f "$TARGET/boot/loader/entries/steamos-lite.conf"
 
@@ -545,14 +558,17 @@ jobs:
             arch-chroot /mnt/target pacman -Q steam
           '
 
-          echo "Instalación validada correctamente."
+          echo "Instalación validada."
 
       - name: Clean package caches
         run: |
           set -euo pipefail
 
-          sudo rm -rf /mnt/target/var/cache/pacman/pkg/*
-          sudo rm -rf "$BOOTSTRAP/var/cache/pacman/pkg/*"
+          sudo find /mnt/target/var/cache/pacman/pkg \
+            -mindepth 1 -delete
+
+          sudo find "$BOOTSTRAP/var/cache/pacman/pkg" \
+            -mindepth 1 -delete
 
           sudo sync
 
@@ -563,12 +579,17 @@ jobs:
 
           if [ -n "${BOOTSTRAP:-}" ]; then
             sudo umount -R "$BOOTSTRAP/mnt/target" 2>/dev/null
+            sudo umount "$BOOTSTRAP/var/cache/pacman/pkg" 2>/dev/null
           fi
 
           sudo umount -R /mnt/target 2>/dev/null
 
           if [ -n "${LOOP_DEVICE:-}" ]; then
             sudo losetup -d "$LOOP_DEVICE" 2>/dev/null
+          fi
+
+          if [ -n "${BOOTSTRAP:-}" ]; then
+            sudo umount "$BOOTSTRAP" 2>/dev/null
           fi
 
       - name: Compress image
