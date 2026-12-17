@@ -37,7 +37,7 @@ jobs:
 
       - name: Descargar Arch Linux Bootstrap
         run: |
-          curl -L -o archlinux-bootstrap.tar.zst https://rackspace.com
+          curl -L -o archlinux-bootstrap.tar.zst https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst
           sudo tar --numeric-owner -xaf archlinux-bootstrap.tar.zst
           sudo mount --bind root.x86_64 root.x86_64
 
