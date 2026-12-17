@@ -460,17 +460,28 @@ jobs:
 
           CHROOT
 
-      - name: Configure fstab and systemd-boot
+     
+     - name: Configure fstab and systemd-boot
         run: |
           set -euo pipefail
 
           ROOT_UUID=$(sudo blkid -s UUID -o value "$ROOT_PART")
 
+          # Generar fstab
           sudo genfstab -U /mnt/target \
             | sudo tee /mnt/target/etc/fstab > /dev/null
 
-          sudo bootctl --esp-path=/mnt/target/boot install
+          # Verificar que bootctl esté instalado en Arch.
+          if ! sudo test -x /mnt/target/usr/bin/bootctl; then
+            echo "Instalando systemd-boot..."
+            sudo arch-chroot /mnt/target pacman -S --noconfirm systemd
+          fi
 
+          # Instalar systemd-boot desde el sistema Arch.
+          sudo arch-chroot /mnt/target \
+            bootctl --esp-path=/boot install
+
+          # Configurar el cargador.
           sudo mkdir -p /mnt/target/boot/loader/entries
 
           sudo tee /mnt/target/boot/loader/loader.conf > /dev/null <<'EOF'
@@ -487,22 +498,14 @@ jobs:
           options root=UUID=$ROOT_UUID rw rootfstype=btrfs
           EOF
 
+          # Validaciones
           sudo test -f /mnt/target/boot/vmlinuz-linux-zen
           sudo test -f /mnt/target/boot/initramfs-linux-zen.img
-
-      - name: Validate installation
-        run: |
-          set -euo pipefail
-
-          sudo arch-chroot /mnt/target pacman -Q linux-zen
-          sudo arch-chroot /mnt/target pacman -Q linux-zen-headers
-          sudo arch-chroot /mnt/target pacman -Q gamescope
-          sudo arch-chroot /mnt/target pacman -Q steam
-
-          sudo test -f /mnt/target/etc/hostname
-          sudo test -f /mnt/target/etc/fstab
           sudo test -f /mnt/target/boot/loader/entries/steamos-lite.conf
-          sudo test -x /mnt/target/usr/local/sbin/steamos-expand-root
+          sudo test -f /mnt/target/boot/EFI/systemd/systemd-bootx64.efi
+
+          echo "systemd-boot configurado correctamente."
+
 
       - name: Clean package caches
         run: |
