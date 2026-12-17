@@ -13,9 +13,8 @@ on:
           - amd
           - intel
           - nvidia
-
       locale_region:
-        description: "Idioma del sistema"
+        description: "Idioma y región"
         required: true
         type: choice
         default: es_AR.UTF-8
@@ -27,10 +26,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: steamos-lite-build
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Build SteamOS Lite x86_64
@@ -40,21 +35,18 @@ jobs:
     env:
       IMAGE_NAME: steamos-lite-x86_64.img
       IMAGE_SIZE: 12G
-      BOOTSTRAP_URL: https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst
       GPU_DRIVER: ${{ inputs.gpu_driver }}
-      LOCALE: ${{ inputs.locale_region }}
+      LOCALE_REGION: ${{ inputs.locale_region }}
 
     steps:
-
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install host dependencies
+      - name: Install build dependencies
         run: |
           set -euo pipefail
 
           sudo apt-get update
-
           sudo apt-get install -y \
             arch-install-scripts \
             btrfs-progs \
@@ -79,12 +71,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          mkdir -p work output
+          mkdir -p work
 
           curl -fL \
-            --retry 5 \
-            --retry-delay 3 \
-            "$BOOTSTRAP_URL" \
+            https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst \
             -o work/arch-bootstrap.tar.zst
 
           zstd -t work/arch-bootstrap.tar.zst
@@ -115,17 +105,13 @@ jobs:
 
           sudo cp /etc/resolv.conf "$BOOTSTRAP/etc/resolv.conf"
 
-          # Bootstrap debe ser un punto de montaje.
           sudo mount --bind "$BOOTSTRAP" "$BOOTSTRAP"
 
-          # La caché de Pacman tendrá su propio punto de montaje.
           sudo mount --bind \
             "$BOOTSTRAP/var/cache/pacman/pkg" \
             "$BOOTSTRAP/var/cache/pacman/pkg"
 
           echo "BOOTSTRAP=$BOOTSTRAP" >> "$GITHUB_ENV"
-
-          echo "Arch Bootstrap extraído y preparado."
 
           rm -f work/arch-bootstrap.tar.zst
 
@@ -133,7 +119,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          sudo tee "$BOOTSTRAP/etc/pacman.d/mirrorlist" >/dev/null <<'EOF'
+          BOOTSTRAP="$GITHUB_WORKSPACE/bootstrap"
+
+          sudo tee "$BOOTSTRAP/etc/pacman.d/mirrorlist" > /dev/null <<'EOF'
           Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
           EOF
 
@@ -141,59 +129,58 @@ jobs:
             '/^#\[multilib\]/,/^#Include/ s/^#//' \
             "$BOOTSTRAP/etc/pacman.conf"
 
-          sudo mkdir -p "$BOOTSTRAP/var/lib/pacman/sync"
-
           sudo cp /etc/resolv.conf "$BOOTSTRAP/etc/resolv.conf"
 
           sudo arch-chroot "$BOOTSTRAP" /bin/bash -c '
             set -euo pipefail
-
             pacman-key --init
             pacman-key --populate archlinux
-
-            echo "Keyring inicializado."
           '
 
       - name: Create GPT disk image
         run: |
           set -euo pipefail
 
+          mkdir -p output
+
           IMAGE="$GITHUB_WORKSPACE/output/$IMAGE_NAME"
 
           truncate -s "$IMAGE_SIZE" "$IMAGE"
 
-          LOOP="$(sudo losetup --find --show --partscan "$IMAGE")"
+          LOOP_DEVICE=$(sudo losetup --find --show --partscan "$IMAGE")
 
-          echo "LOOP_DEVICE=$LOOP" >> "$GITHUB_ENV"
+          echo "LOOP_DEVICE=$LOOP_DEVICE" >> "$GITHUB_ENV"
 
-          sudo parted -s "$LOOP" mklabel gpt
+          sudo parted -s "$LOOP_DEVICE" mklabel gpt
 
-          sudo parted -s "$LOOP" \
+          sudo parted -s "$LOOP_DEVICE" \
             mkpart ESP fat32 1MiB 513MiB
 
-          sudo parted -s "$LOOP" set 1 esp on
+          sudo parted -s "$LOOP_DEVICE" \
+            set 1 esp on
 
-          sudo parted -s "$LOOP" \
+          sudo parted -s "$LOOP_DEVICE" \
             mkpart primary btrfs 513MiB 100%
 
-          sudo partprobe "$LOOP"
+          sudo partprobe "$LOOP_DEVICE"
           sudo udevadm settle
 
-          EFI_PART="${LOOP}p1"
-          ROOT_PART="${LOOP}p2"
+          EFI_PART="${LOOP_DEVICE}p1"
+          ROOT_PART="${LOOP_DEVICE}p2"
 
-          for i in $(seq 1 30); do
-            if [ -b "$EFI_PART" ] && [ -b "$ROOT_PART" ]; then
+          for i in $(seq 1 20); do
+            if [[ -b "$EFI_PART" && -b "$ROOT_PART" ]]; then
               break
             fi
             sleep 1
+            sudo partprobe "$LOOP_DEVICE"
           done
 
           test -b "$EFI_PART"
           test -b "$ROOT_PART"
 
           sudo mkfs.fat -F32 "$EFI_PART"
-          sudo mkfs.btrfs -f -L STEAMOS_ROOT "$ROOT_PART"
+          sudo mkfs.btrfs -f "$ROOT_PART"
 
           sudo mkdir -p /mnt/target
 
@@ -203,23 +190,21 @@ jobs:
 
           sudo mount "$EFI_PART" /mnt/target/boot
 
-          # Compartir el sistema de archivos con el Bootstrap.
-          sudo mkdir -p "$BOOTSTRAP/mnt/target"
-
-          sudo mount --rbind \
-            /mnt/target \
-            "$BOOTSTRAP/mnt/target"
-
+          sudo mount --rbind /mnt/target "$BOOTSTRAP/mnt/target"
           sudo mount --make-rslave "$BOOTSTRAP/mnt/target"
 
           echo "EFI_PART=$EFI_PART" >> "$GITHUB_ENV"
           echo "ROOT_PART=$ROOT_PART" >> "$GITHUB_ENV"
 
-      - name: Install Arch Linux with Zen kernel
+      - name: Install Arch Linux Zen and gaming packages
         run: |
           set -euo pipefail
 
-          sudo arch-chroot "$BOOTSTRAP" /bin/bash -s -- "$GPU_DRIVER" <<'CHROOT'
+          BOOTSTRAP="$GITHUB_WORKSPACE/bootstrap"
+
+          sudo arch-chroot "$BOOTSTRAP" /bin/bash -s -- \
+            "$GPU_DRIVER" <<'CHROOT'
+
           set -euo pipefail
 
           GPU_DRIVER="$1"
@@ -229,15 +214,12 @@ jobs:
             linux-zen
             linux-zen-headers
             linux-firmware
-
             amd-ucode
             intel-ucode
-
             btrfs-progs
             dosfstools
             parted
             cloud-guest-utils
-
             sudo
             nano
             vim
@@ -248,43 +230,34 @@ jobs:
             zip
             xz
             zstd
-
             networkmanager
             systemd
             dbus
             polkit
-
             dkms
             base-devel
-
             mesa
             lib32-mesa
             vulkan-icd-loader
             lib32-vulkan-icd-loader
             vulkan-tools
-
             xorg-xwayland
             gamescope
             steam
-
             pipewire
             pipewire-alsa
             pipewire-pulse
             wireplumber
             alsa-utils
             lib32-alsa-plugins
-
             xdg-utils
             xdg-user-dirs
-
             noto-fonts
             noto-fonts-emoji
-
             htop
             fastfetch
             man-db
             man-pages
-
             iptables
             mkinitcpio
           )
@@ -292,57 +265,47 @@ jobs:
           GPU_PKGS=()
 
           case "$GPU_DRIVER" in
-            all)
-              GPU_PKGS+=(
-                vulkan-radeon
-                lib32-vulkan-radeon
-
-                vulkan-intel
-                lib32-vulkan-intel
-                intel-media-driver
-
-                nvidia-open-dkms
-                nvidia-utils
-                lib32-nvidia-utils
-                nvidia-settings
-              )
-              ;;
-
             amd)
-              GPU_PKGS+=(
+              GPU_PKGS=(
                 vulkan-radeon
                 lib32-vulkan-radeon
               )
               ;;
-
             intel)
-              GPU_PKGS+=(
+              GPU_PKGS=(
                 vulkan-intel
                 lib32-vulkan-intel
                 intel-media-driver
               )
               ;;
-
             nvidia)
-              GPU_PKGS+=(
+              GPU_PKGS=(
                 nvidia-open-dkms
                 nvidia-utils
                 lib32-nvidia-utils
                 nvidia-settings
               )
               ;;
-
+            all)
+              GPU_PKGS=(
+                vulkan-radeon
+                lib32-vulkan-radeon
+                vulkan-intel
+                lib32-vulkan-intel
+                intel-media-driver
+                nvidia-open-dkms
+                nvidia-utils
+                lib32-nvidia-utils
+                nvidia-settings
+              )
+              ;;
             *)
-              echo "GPU_DRIVER no válido: $GPU_DRIVER"
+              echo "Controlador gráfico no válido: $GPU_DRIVER"
               exit 1
               ;;
           esac
 
-          echo "Actualizando bases de paquetes..."
-
           pacman -Sy --noconfirm
-
-          echo "Instalando Linux Zen..."
 
           pacstrap -K /mnt/target \
             "${BASE_PKGS[@]}" \
@@ -350,135 +313,135 @@ jobs:
 
           CHROOT
 
-      - name: Configure installed system
+      - name: Configure SteamOS Lite
         run: |
           set -euo pipefail
 
-          sudo arch-chroot "$BOOTSTRAP" /bin/bash -s -- "$LOCALE" "$GPU_DRIVER" <<'CHROOT'
+          BOOTSTRAP="$GITHUB_WORKSPACE/bootstrap"
+
+          sudo arch-chroot "$BOOTSTRAP" /bin/bash -s -- \
+            "$LOCALE_REGION" "$GPU_DRIVER" <<'CHROOT'
+
           set -euo pipefail
 
-          LOCALE="$1"
+          LOCALE_REGION="$1"
           GPU_DRIVER="$2"
 
-          arch-chroot /mnt/target /bin/bash -s -- "$LOCALE" "$GPU_DRIVER" <<'TARGET'
-          set -euo pipefail
+          ROOT=/mnt/target
 
-          LOCALE="$1"
-          GPU_DRIVER="$2"
+          # Hostname
+          echo "steamos-lite" > "$ROOT/etc/hostname"
 
-          echo "steamos-lite" > /etc/hostname
-
-          cat > /etc/hosts <<'EOF'
+          cat > "$ROOT/etc/hosts" <<'EOF'
           127.0.0.1 localhost
           ::1 localhost
           127.0.1.1 steamos-lite.localdomain steamos-lite
           EOF
 
-          ln -sf \
-            /usr/share/zoneinfo/America/Argentina/Buenos_Aires \
-            /etc/localtime
+          # Timezone
+          ln -sf /usr/share/zoneinfo/America/Argentina/Buenos_Aires \
+            "$ROOT/etc/localtime"
 
-          hwclock --systohc
+          arch-chroot "$ROOT" hwclock --systohc
 
-          sed -i "s/^#${LOCALE}/${LOCALE}/" /etc/locale.gen
+          # Locale
+          if ! grep -q "^${LOCALE_REGION} UTF-8" "$ROOT/etc/locale.gen"; then
+            sed -i \
+              "s/^#${LOCALE_REGION} UTF-8/${LOCALE_REGION} UTF-8/" \
+              "$ROOT/etc/locale.gen"
+          fi
 
-          locale-gen
+          arch-chroot "$ROOT" locale-gen
 
-          echo "LANG=${LOCALE}" > /etc/locale.conf
+          echo "LANG=$LOCALE_REGION" > "$ROOT/etc/locale.conf"
+          echo "KEYMAP=es" > "$ROOT/etc/vconsole.conf"
 
-          cat > /etc/vconsole.conf <<'EOF'
-          KEYMAP=es
-          EOF
-
-          useradd -m \
+          # User
+          arch-chroot "$ROOT" useradd \
+            -m \
             -G wheel,audio,video,input,storage,optical \
             -s /bin/bash gamer
 
-          mkdir -p /etc/sudoers.d
+          mkdir -p "$ROOT/etc/sudoers.d"
 
           echo "gamer ALL=(ALL:ALL) NOPASSWD: ALL" \
-            > /etc/sudoers.d/99-gamer
+            > "$ROOT/etc/sudoers.d/gamer"
 
-          chmod 440 /etc/sudoers.d/99-gamer
+          chmod 440 "$ROOT/etc/sudoers.d/gamer"
 
-          mkdir -p /etc/systemd/system/getty@tty1.service.d
+          # Automatic login
+          mkdir -p "$ROOT/etc/systemd/system/getty@tty1.service.d"
 
-          cat > /etc/systemd/system/getty@tty1.service.d/autologin.conf <<'EOF'
+          cat > "$ROOT/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<'EOF'
           [Service]
           ExecStart=
           ExecStart=-/sbin/agetty --autologin gamer --noclear %I $TERM
           EOF
 
-          cat > /home/gamer/.bash_profile <<'EOF'
-          if [[ -z "$DISPLAY" && "$(tty)" == "/dev/tty1" ]]; then
-              exec dbus-run-session -- gamescope -f -e -- steam -gamepadui
+          # Steam Big Picture startup
+          mkdir -p "$ROOT/home/gamer"
+
+          cat > "$ROOT/home/gamer/.bash_profile" <<'EOF'
+          if [[ -z "$DISPLAY" && -z "$WAYLAND_DISPLAY" && "$(tty)" == "/dev/tty1" ]]; then
+            exec dbus-run-session -- gamescope -f -e -- steam -gamepadui
           fi
           EOF
 
-          chown gamer:gamer /home/gamer/.bash_profile
-          chmod 644 /home/gamer/.bash_profile
+          # NVIDIA configuration
+          if [[ "$GPU_DRIVER" == "nvidia" || "$GPU_DRIVER" == "all" ]]; then
+            mkdir -p "$ROOT/etc/modprobe.d"
 
-          sed -i \
-            's/^MODULES=.*/MODULES=(btrfs)/' \
-            /etc/mkinitcpio.conf
-
-          if [[ "$GPU_DRIVER" == "all" || "$GPU_DRIVER" == "nvidia" ]]; then
-            mkdir -p /etc/modprobe.d
-
-            cat > /etc/modprobe.d/nvidia.conf <<'EOF'
+            cat > "$ROOT/etc/modprobe.d/nvidia.conf" <<'EOF'
           options nvidia_drm modeset=1 fbdev=1
           EOF
           fi
 
-          systemctl enable NetworkManager
-          systemctl enable systemd-timesyncd
-          systemctl enable getty@tty1.service
+          # Initramfs
+          mkdir -p "$ROOT/etc/mkinitcpio.conf.d"
 
-          mkinitcpio -P
+          cat > "$ROOT/etc/mkinitcpio.conf.d/steamos.conf" <<'EOF'
+          MODULES=(btrfs)
+          EOF
 
-          TARGET
-          CHROOT
+          # Services
+          arch-chroot "$ROOT" systemctl enable NetworkManager
+          arch-chroot "$ROOT" systemctl enable systemd-timesyncd
+          arch-chroot "$ROOT" systemctl enable getty@tty1
 
-      - name: Configure automatic Btrfs expansion
-        run: |
-          set -euo pipefail
+          arch-chroot "$ROOT" mkinitcpio -P
 
-          sudo arch-chroot "$BOOTSTRAP" /bin/bash -s <<'CHROOT'
-          set -euo pipefail
+          # Automatic Btrfs expansion
+          mkdir -p "$ROOT/usr/local/sbin"
 
-          arch-chroot /mnt/target /bin/bash <<'TARGET'
-          set -euo pipefail
-
-          cat > /usr/local/sbin/steamos-expand-root <<'EOF'
+          cat > "$ROOT/usr/local/sbin/steamos-expand-root" <<'EOF'
           #!/bin/bash
           set -euo pipefail
 
-          ROOT_DEV="$(findmnt -n -o SOURCE /)"
-          ROOT_DEV="${ROOT_DEV%%[*}"
+          ROOT_SOURCE=$(findmnt -n -o SOURCE /)
+          ROOT_DEVICE=$(readlink -f "$ROOT_SOURCE")
 
-          PARTNUM="$(lsblk -n -o PARTN "$ROOT_DEV")"
-          PKNAME="$(lsblk -n -o PKNAME "$ROOT_DEV")"
+          PARTITION_NUMBER=$(lsblk -no PARTN "$ROOT_DEVICE")
+          PARENT_DEVICE=$(lsblk -no PKNAME "$ROOT_DEVICE")
 
-          if [[ -z "$PARTNUM" || -z "$PKNAME" ]]; then
-            echo "No se pudo identificar la partición raíz."
-            exit 1
+          if [[ -z "$PARTITION_NUMBER" || -z "$PARENT_DEVICE" ]]; then
+            exit 0
           fi
 
-          DISK="/dev/$PKNAME"
+          PARENT_DEVICE="/dev/$PARENT_DEVICE"
 
-          growpart "$DISK" "$PARTNUM" || true
+          growpart "$PARENT_DEVICE" "$PARTITION_NUMBER" || true
 
-          partprobe "$DISK" || true
+          partprobe "$PARENT_DEVICE" || true
           udevadm settle || true
 
           btrfs filesystem resize max /
           EOF
 
-          chmod +x /usr/local/sbin/steamos-expand-root
+          chmod +x "$ROOT/usr/local/sbin/steamos-expand-root"
 
-          cat > /etc/systemd/system/steamos-expand-root.service <<'EOF'
+          cat > "$ROOT/etc/systemd/system/steamos-expand-root.service" <<'EOF'
           [Unit]
-          Description=Expand SteamOS Lite Btrfs root filesystem
+          Description=Expand SteamOS Lite root filesystem
           After=local-fs.target
           Wants=local-fs.target
 
@@ -490,75 +453,56 @@ jobs:
           WantedBy=multi-user.target
           EOF
 
-          systemctl enable steamos-expand-root.service
+          arch-chroot "$ROOT" systemctl enable steamos-expand-root.service
 
-          TARGET
+          # Permissions
+          chown -R 1000:1000 "$ROOT/home/gamer"
+
           CHROOT
 
       - name: Configure fstab and systemd-boot
         run: |
           set -euo pipefail
 
-          ROOT_UUID="$(sudo blkid -s UUID -o value "$ROOT_PART")"
+          ROOT_UUID=$(sudo blkid -s UUID -o value "$ROOT_PART")
 
-          test -n "$ROOT_UUID"
+          sudo genfstab -U /mnt/target \
+            | sudo tee /mnt/target/etc/fstab > /dev/null
 
-          sudo arch-chroot "$BOOTSTRAP" /bin/bash -s -- "$ROOT_UUID" <<'CHROOT'
-          set -euo pipefail
+          sudo bootctl --esp-path=/mnt/target/boot install
 
-          ROOT_UUID="$1"
+          sudo mkdir -p /mnt/target/boot/loader/entries
 
-          genfstab -U /mnt/target > /mnt/target/etc/fstab
-
-          arch-chroot /mnt/target /bin/bash -s -- "$ROOT_UUID" <<'TARGET'
-          set -euo pipefail
-
-          ROOT_UUID="$1"
-
-          bootctl --esp-path=/boot install
-
-          mkdir -p /boot/loader/entries
-
-          cat > /boot/loader/loader.conf <<'EOF'
+          sudo tee /mnt/target/boot/loader/loader.conf > /dev/null <<'EOF'
           default steamos-lite.conf
           timeout 3
           console-mode max
           editor no
           EOF
 
-          cat > /boot/loader/entries/steamos-lite.conf <<EOF
+          sudo tee /mnt/target/boot/loader/entries/steamos-lite.conf > /dev/null <<EOF
           title SteamOS Lite - Linux Zen
           linux /vmlinuz-linux-zen
           initrd /initramfs-linux-zen.img
-          options root=UUID=${ROOT_UUID} rw rootfstype=btrfs
+          options root=UUID=$ROOT_UUID rw rootfstype=btrfs
           EOF
 
-          TARGET
-          CHROOT
+          sudo test -f /mnt/target/boot/vmlinuz-linux-zen
+          sudo test -f /mnt/target/boot/initramfs-linux-zen.img
 
       - name: Validate installation
         run: |
           set -euo pipefail
 
-          TARGET="/mnt/target"
+          sudo arch-chroot /mnt/target pacman -Q linux-zen
+          sudo arch-chroot /mnt/target pacman -Q linux-zen-headers
+          sudo arch-chroot /mnt/target pacman -Q gamescope
+          sudo arch-chroot /mnt/target pacman -Q steam
 
-          sudo test -f "$TARGET/boot/vmlinuz-linux-zen"
-          sudo test -f "$TARGET/boot/initramfs-linux-zen.img"
-
-          sudo test -f "$TARGET/boot/loader/loader.conf"
-          sudo test -f "$TARGET/boot/loader/entries/steamos-lite.conf"
-
-          sudo test -f "$TARGET/etc/fstab"
-          sudo test -f "$TARGET/etc/hostname"
-
-          sudo arch-chroot "$BOOTSTRAP" /bin/bash -c '
-            arch-chroot /mnt/target pacman -Q linux-zen
-            arch-chroot /mnt/target pacman -Q linux-zen-headers
-            arch-chroot /mnt/target pacman -Q gamescope
-            arch-chroot /mnt/target pacman -Q steam
-          '
-
-          echo "Instalación validada."
+          sudo test -f /mnt/target/etc/hostname
+          sudo test -f /mnt/target/etc/fstab
+          sudo test -f /mnt/target/boot/loader/entries/steamos-lite.conf
+          sudo test -x /mnt/target/usr/local/sbin/steamos-expand-root
 
       - name: Clean package caches
         run: |
@@ -572,43 +516,126 @@ jobs:
 
           sudo sync
 
-      - name: Unmount image
+      - name: Shrink Btrfs and disk image
+        run: |
+          set -euo pipefail
+
+          IMAGE="$GITHUB_WORKSPACE/output/$IMAGE_NAME"
+
+          echo "Calculando el espacio asignado en Btrfs..."
+
+          ALLOCATED=$(sudo btrfs filesystem usage -b /mnt/target |
+            awk '$1=="Device" && $2=="allocated:" {
+              gsub(/[^0-9]/, "", $3)
+              print $3
+              exit
+            }')
+
+          if [[ -z "$ALLOCATED" || ! "$ALLOCATED" =~ ^[0-9]+$ || "$ALLOCATED" -le 0 ]]; then
+            echo "ERROR: No se pudo calcular el espacio asignado de Btrfs."
+            sudo btrfs filesystem usage /mnt/target
+            exit 1
+          fi
+
+          echo "Espacio Btrfs asignado: $ALLOCATED bytes"
+
+          # Margen adicional para evitar dejar Btrfs sin espacio operativo.
+          MARGIN=$((2 * 1024 * 1024 * 1024))
+
+          TARGET_BYTES=$((ALLOCATED + MARGIN))
+
+          # Redondear hacia arriba a MiB.
+          TARGET_MIB=$(((TARGET_BYTES + 1048575) / 1048576))
+
+          echo "Nuevo tamaño de Btrfs: ${TARGET_MIB} MiB"
+
+          # Reducir el sistema de archivos antes de reducir la partición.
+          sudo btrfs filesystem resize "${TARGET_MIB}M" /mnt/target
+
+          sudo sync
+
+          # Desmontar los bind mounts y el sistema de archivos.
+          sudo umount -R "$BOOTSTRAP/mnt/target"
+          sudo umount "$BOOTSTRAP/var/cache/pacman/pkg"
+          sudo umount -R /mnt/target
+
+          # La partición raíz comienza en 513 MiB.
+          ROOT_START=513
+
+          END_MIB=$((ROOT_START + TARGET_MIB))
+
+          echo "Nuevo final de partición raíz: ${END_MIB} MiB"
+
+          # Reducir la partición raíz.
+          sudo parted -s "$LOOP_DEVICE" \
+            resizepart 2 "${END_MIB}MiB"
+
+          sudo partprobe "$LOOP_DEVICE"
+          sudo sync
+
+          # Desconectar el loop antes de truncar el archivo.
+          sudo losetup -d "$LOOP_DEVICE"
+
+          # Dejar espacio adicional para la tabla GPT secundaria.
+          FINAL_MIB=$((END_MIB + 2))
+
+          echo "Nuevo tamaño de imagen: ${FINAL_MIB} MiB"
+
+          truncate -s "${FINAL_MIB}M" "$IMAGE"
+
+          # Reubicar la GPT secundaria al final de la imagen.
+          sudo sgdisk -e "$IMAGE"
+          sudo sgdisk -v "$IMAGE"
+
+          sudo sync
+
+          echo "Imagen reducida correctamente:"
+          ls -lh "$IMAGE"
+
+      - name: Unmount image and cleanup
         if: always()
         run: |
           set +e
 
-          if [ -n "${BOOTSTRAP:-}" ]; then
+          if [[ -n "${BOOTSTRAP:-}" ]]; then
             sudo umount -R "$BOOTSTRAP/mnt/target" 2>/dev/null
             sudo umount "$BOOTSTRAP/var/cache/pacman/pkg" 2>/dev/null
+            sudo umount "$BOOTSTRAP" 2>/dev/null
           fi
 
           sudo umount -R /mnt/target 2>/dev/null
 
-          if [ -n "${LOOP_DEVICE:-}" ]; then
+          if [[ -n "${LOOP_DEVICE:-}" ]]; then
             sudo losetup -d "$LOOP_DEVICE" 2>/dev/null
           fi
 
-          if [ -n "${BOOTSTRAP:-}" ]; then
-            sudo umount "$BOOTSTRAP" 2>/dev/null
-          fi
+          sudo sync
 
-      - name: Compress image
+      - name: Compress final image
         run: |
           set -euo pipefail
 
+          IMAGE="$GITHUB_WORKSPACE/output/$IMAGE_NAME"
+
+          test -f "$IMAGE"
+
+          echo "Tamaño de imagen raw:"
+          ls -lh "$IMAGE"
+
           zstd -T0 -10 \
-            "output/$IMAGE_NAME" \
-            -o "output/steamos-lite-x86_64.img.zst"
+            "$IMAGE" \
+            -o output/steamos-lite-x86_64.img.zst
 
-          rm -f "output/$IMAGE_NAME"
+          rm -f "$IMAGE"
 
-          ls -lh output/
+          echo "Tamaño comprimido:"
+          ls -lh output/steamos-lite-x86_64.img.zst
 
       - name: Upload SteamOS Lite image
         uses: actions/upload-artifact@v4
         with:
-          name: steamos-lite-linux-zen-x86_64
+          name: SteamOS-Lite-x86_64
           path: output/steamos-lite-x86_64.img.zst
-          compression-level: 0
           if-no-files-found: error
+          compression-level: 0
           retention-days: 14
