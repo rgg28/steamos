@@ -67,7 +67,6 @@ jobs:
             xz-utils \
             jq
 
-          echo "=== Herramientas disponibles ==="
           command -v arch-chroot
           command -v losetup
           command -v parted
@@ -79,8 +78,7 @@ jobs:
           set -euo pipefail
 
           df -h /
-          echo
-          echo "Espacio disponible para construir:"
+          echo "Espacio disponible:"
           df -BG / | tail -1
 
       - name: Descargar Arch Linux Bootstrap
@@ -98,10 +96,8 @@ jobs:
             "$ARCH_BOOTSTRAP_URL" \
             -o archlinux-bootstrap.tar.zst
 
-          echo "Comprobando archivo descargado..."
           zstd -t archlinux-bootstrap.tar.zst
 
-          echo "Extrayendo bootstrap..."
           sudo tar \
             --use-compress-program=unzstd \
             -xf archlinux-bootstrap.tar.zst
@@ -110,7 +106,7 @@ jobs:
           test -x root.x86_64/bin/bash
           test -x root.x86_64/usr/bin/pacman
 
-          echo "Bootstrap preparado correctamente."
+          echo "Bootstrap preparado."
 
       - name: Preparar configuración de Arch
         shell: bash
@@ -124,8 +120,6 @@ jobs:
           sudo tee etc/pacman.d/mirrorlist >/dev/null <<'EOF'
           Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
           EOF
-
-          sudo cp etc/pacman.conf etc/pacman.conf.backup
 
           sudo awk '
             BEGIN {
@@ -162,16 +156,13 @@ jobs:
 
           sudo mv etc/pacman.conf.new etc/pacman.conf
 
-          echo "=== Configuración de repositorios ==="
+          echo "Repositorios configurados:"
           sudo grep -A2 '^\[multilib\]' etc/pacman.conf
-          sudo cat etc/pacman.d/mirrorlist
 
       - name: Crear imagen GPT y particiones
         shell: bash
         run: |
           set -euo pipefail
-
-          mkdir -p output
 
           sudo truncate -s "$IMAGE_SIZE" "$IMAGE_NAME"
 
@@ -183,15 +174,12 @@ jobs:
 
           echo "$LOOP_DEVICE" > loop-device.txt
 
-          echo "Dispositivo: $LOOP_DEVICE"
-
           sudo parted -s "$LOOP_DEVICE" mklabel gpt
 
           sudo parted -s "$LOOP_DEVICE" \
             mkpart ESP fat32 1MiB 513MiB
 
-          sudo parted -s "$LOOP_DEVICE" \
-            set 1 esp on
+          sudo parted -s "$LOOP_DEVICE" set 1 esp on
 
           sudo parted -s "$LOOP_DEVICE" \
             mkpart ROOT btrfs 513MiB 100%
@@ -215,7 +203,6 @@ jobs:
           echo "EFI_PART=$EFI_PART" >> "$GITHUB_ENV"
           echo "ROOT_PART=$ROOT_PART" >> "$GITHUB_ENV"
 
-          echo "Particiones creadas:"
           lsblk "$LOOP_DEVICE"
 
       - name: Montar sistema de archivos
@@ -224,16 +211,30 @@ jobs:
           set -euo pipefail
 
           BOOTSTRAP="$GITHUB_WORKSPACE/bootstrap/root.x86_64"
+          TARGET="$BOOTSTRAP/mnt/target"
 
-          sudo mkdir -p "$BOOTSTRAP/mnt/target"
-          sudo mkdir -p "$BOOTSTRAP/mnt/target/boot"
+          echo "=== Preparando directorio raíz ==="
 
-          sudo mount "$ROOT_PART" "$BOOTSTRAP/mnt/target"
-          sudo mount "$EFI_PART" "$BOOTSTRAP/mnt/target/boot"
+          sudo mkdir -p "$TARGET"
 
-          echo "=== Montajes ==="
-          findmnt "$BOOTSTRAP/mnt/target"
-          findmnt "$BOOTSTRAP/mnt/target/boot"
+          echo "=== Montando partición Btrfs ==="
+
+          sudo mount "$ROOT_PART" "$TARGET"
+
+          echo "=== Creando directorio EFI dentro de Btrfs ==="
+
+          sudo mkdir -p "$TARGET/boot"
+
+          echo "=== Montando partición EFI ==="
+
+          sudo mount "$EFI_PART" "$TARGET/boot"
+
+          echo "=== Comprobando montajes ==="
+
+          findmnt "$TARGET"
+          findmnt "$TARGET/boot"
+
+          echo "Montajes completados correctamente."
 
       - name: Inicializar keyring de Arch Linux
         shell: bash
@@ -244,12 +245,11 @@ jobs:
 
           sudo arch-chroot "$BOOTSTRAP" /bin/bash -c '
             set -euo pipefail
-
             pacman-key --init
             pacman-key --populate archlinux
-
-            echo "Keyring inicializado."
           '
+
+          echo "Keyring preparado."
 
       - name: Instalar sistema base y controladores
         shell: bash
@@ -265,7 +265,8 @@ jobs:
 
           GPU="$1"
 
-          echo "=== Actualizando bases de datos ==="
+          echo "=== Actualizando repositorios ==="
+
           pacman -Syy --noconfirm
 
           BASE_PKGS=(
@@ -312,7 +313,6 @@ jobs:
             lib32-alsa-plugins
             xdg-utils
             xdg-user-dirs
-            polkit
             noto-fonts
             noto-fonts-emoji
           )
@@ -364,8 +364,7 @@ jobs:
               ;;
           esac
 
-          echo "=== GPU seleccionada: $GPU ==="
-          echo "=== Instalando paquetes ==="
+          echo "=== Instalando paquetes en /mnt/target ==="
 
           test -x /usr/bin/pacstrap
 
@@ -373,7 +372,7 @@ jobs:
             "${BASE_PKGS[@]}" \
             "${GPU_PKGS[@]}"
 
-          echo "=== Instalación base terminada ==="
+          echo "Instalación del sistema base completada."
 
           CHROOT
 
@@ -394,17 +393,15 @@ jobs:
 
           echo "=== Configurando idioma ==="
 
-          sed -i \
-            "s/^#${LOCALE} UTF-8/${LOCALE} UTF-8/" \
-            "$TARGET/etc/locale.gen"
-
           if ! grep -q "^${LOCALE} UTF-8" "$TARGET/etc/locale.gen"; then
             echo "${LOCALE} UTF-8" >> "$TARGET/etc/locale.gen"
           fi
 
-          arch-chroot "$TARGET" locale-gen
+          sed -i \
+            "s/^#${LOCALE} UTF-8/${LOCALE} UTF-8/" \
+            "$TARGET/etc/locale.gen"
 
-          LANG_VALUE="${LOCALE%%.*}.UTF-8"
+          arch-chroot "$TARGET" locale-gen
 
           printf 'LANG=%s\n' "$LOCALE" > "$TARGET/etc/locale.conf"
           printf 'KEYMAP=es\n' > "$TARGET/etc/vconsole.conf"
@@ -419,7 +416,7 @@ jobs:
 
           ln -sf /usr/share/zoneinfo/UTC "$TARGET/etc/localtime"
 
-          echo "=== Configurando usuario gamer ==="
+          echo "=== Creando usuario gamer ==="
 
           arch-chroot "$TARGET" useradd \
             --create-home \
@@ -436,7 +433,7 @@ jobs:
 
           chmod 440 "$TARGET/etc/sudoers.d/99-gamer"
 
-          echo "=== Configurando servicios ==="
+          echo "=== Activando servicios ==="
 
           arch-chroot "$TARGET" systemctl enable NetworkManager
           arch-chroot "$TARGET" systemctl enable systemd-timesyncd
@@ -453,15 +450,13 @@ jobs:
 
           cat > "$TARGET/home/gamer/.bash_profile" <<'EOF'
           if [[ -z "$DISPLAY" && -z "$WAYLAND_DISPLAY" && "$(tty)" == "/dev/tty1" ]]; then
-              if ! pgrep -x steam >/dev/null 2>&1; then
-                  exec dbus-run-session -- gamescope -f -e -- steam -gamepadui -language spanish
-              fi
+              exec dbus-run-session -- gamescope -f -e -- steam -gamepadui -language spanish
           fi
           EOF
 
           chown gamer:gamer "$TARGET/home/gamer/.bash_profile"
 
-          echo "=== Configurando Btrfs ==="
+          echo "=== Configurando expansión Btrfs ==="
 
           cat > "$TARGET/etc/systemd/system/steamos-grow-btrfs.service" <<'EOF'
           [Unit]
@@ -493,7 +488,7 @@ jobs:
           PART_NUM="$(lsblk -no PARTN "$ROOT_PART" | head -n1)"
 
           if [[ -z "$DISK_NAME" || -z "$PART_NUM" ]]; then
-              echo "No se pudo identificar el disco o número de partición."
+              echo "No se pudo identificar el disco o la partición."
               exit 0
           fi
 
@@ -510,14 +505,14 @@ jobs:
 
           btrfs filesystem resize max / || true
 
-          echo "Expansión Btrfs finalizada."
+          echo "Expansión Btrfs completada."
           EOF
 
           chmod 755 "$TARGET/usr/local/bin/steamos-grow-btrfs"
 
           arch-chroot "$TARGET" systemctl enable steamos-grow-btrfs.service
 
-          echo "=== Configuración terminada ==="
+          echo "Configuración del sistema terminada."
 
           CHROOT
 
@@ -527,8 +522,6 @@ jobs:
           set -euo pipefail
 
           BOOTSTRAP="$GITHUB_WORKSPACE/bootstrap/root.x86_64"
-          TARGET="$BOOTSTRAP/mnt/target"
-
           ROOT_UUID=$(sudo blkid -s UUID -o value "$ROOT_PART")
 
           if [[ -z "$ROOT_UUID" ]]; then
@@ -544,7 +537,7 @@ jobs:
           ROOT_UUID="$1"
           TARGET="/mnt/target"
 
-          echo "=== Configurando mkinitcpio ==="
+          echo "=== Configurando initramfs ==="
 
           sed -i \
             's/^MODULES=.*/MODULES=(btrfs)/' \
@@ -552,17 +545,13 @@ jobs:
 
           arch-chroot "$TARGET" mkinitcpio -P
 
-          echo "=== Configurando fstab ==="
+          echo "=== Generando fstab ==="
 
           genfstab -U "$TARGET" > "$TARGET/etc/fstab"
 
-          sed -i \
-            '/[[:space:]]\/[[:space:]]/ s/defaults/defaults,noatime,compress=zstd:1/' \
-            "$TARGET/etc/fstab"
-
           echo "=== Instalando systemd-boot ==="
 
-          arch-chroot "$TARGET" bootctl --path=/boot install
+          arch-chroot "$TARGET" bootctl --esp-path=/boot install
 
           mkdir -p "$TARGET/boot/loader/entries"
 
@@ -582,23 +571,9 @@ jobs:
           options root=UUID=${ROOT_UUID} rw rootfstype=btrfs quiet
           EOF
 
-          echo "=== Bootloader configurado ==="
+          echo "systemd-boot configurado."
 
           CHROOT
-
-      - name: Limpiar archivos temporales del sistema
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          BOOTSTRAP="$GITHUB_WORKSPACE/bootstrap/root.x86_64"
-
-          sudo arch-chroot "$BOOTSTRAP" /bin/bash -c '
-            set -euo pipefail
-            rm -rf /mnt/target/var/cache/pacman/pkg/*
-            rm -rf /mnt/target/var/tmp/*
-            rm -rf /mnt/target/tmp/*
-          '
 
       - name: Validar instalación
         shell: bash
@@ -607,7 +582,7 @@ jobs:
 
           TARGET="$GITHUB_WORKSPACE/bootstrap/root.x86_64/mnt/target"
 
-          echo "=== Verificando archivos esenciales ==="
+          echo "=== Comprobando archivos ==="
 
           for FILE in \
             etc/fstab \
@@ -626,13 +601,24 @@ jobs:
             fi
           done
 
-          echo "=== Verificando paquetes ==="
+          echo "=== Comprobando paquetes ==="
 
           sudo arch-chroot \
             "$GITHUB_WORKSPACE/bootstrap/root.x86_64" \
             pacman -Q steam gamescope linux btrfs-progs
 
           echo "=== Validación completada ==="
+
+      - name: Limpiar caché de paquetes
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TARGET="$GITHUB_WORKSPACE/bootstrap/root.x86_64/mnt/target"
+
+          sudo rm -rf "$TARGET/var/cache/pacman/pkg/"*
+          sudo rm -rf "$TARGET/var/tmp/"*
+          sudo rm -rf "$TARGET/tmp/"*
 
       - name: Desmontar y liberar loop device
         if: always()
@@ -641,9 +627,11 @@ jobs:
           set +e
 
           BOOTSTRAP="$GITHUB_WORKSPACE/bootstrap/root.x86_64"
+          TARGET="$BOOTSTRAP/mnt/target"
 
-          if [[ -d "$BOOTSTRAP/mnt/target/boot" ]]; then
-            sudo umount -R "$BOOTSTRAP/mnt/target" 2>/dev/null || true
+          if [[ -d "$TARGET" ]]; then
+            sudo umount "$TARGET/boot" 2>/dev/null || true
+            sudo umount "$TARGET" 2>/dev/null || true
           fi
 
           if [[ -f loop-device.txt ]]; then
@@ -651,7 +639,7 @@ jobs:
             sudo losetup -d "$LOOP_DEVICE" 2>/dev/null || true
           fi
 
-          echo "Montajes y dispositivos liberados."
+          echo "Montajes liberados."
 
       - name: Comprimir imagen
         shell: bash
@@ -664,10 +652,10 @@ jobs:
             "$IMAGE_NAME" \
             -o output/steamos-lite-x86_64.img.zst
 
+          zstd -t output/steamos-lite-x86_64.img.zst
+
           echo "=== Imagen generada ==="
           ls -lh output/
-
-          zstd -t output/steamos-lite-x86_64.img.zst
 
       - name: Publicar imagen como Artifact
         uses: actions/upload-artifact@v4
