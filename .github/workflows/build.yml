@@ -1,78 +1,191 @@
-name: Build Auto-Expanding SteamOS IMG
+name: Build Ultra-Lite SteamOS PC Image
 
 on:
   workflow_dispatch:
+    inputs:
+      gpu_driver:
+        description: 'Controlador GPU (amd, intel, nvidia, all)'
+        required: true
+        default: 'nvidia'
+        type: choice
+        options:
+          - amd
+          - intel
+          - nvidia
+          - all
+      locale_region:
+        description: 'Región de idioma español'
+        required: true
+        default: 'es_AR.UTF-8'
+        type: choice
+        options:
+          - es_AR.UTF-8
+          - es_MX.UTF-8
+          - es_ES.UTF-8
 
 jobs:
-  build:
+  build-image:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install System Dependencies
+      - name: Instalar dependencias en el runner
         run: |
           sudo apt-get update
-          sudo apt-get install -y p7zip-full wget qemu-utils gdisk parted
+          sudo apt-get install -y arch-install-scripts parted dosfstools e2fsprogs btrfs-progs zstd curl
 
-      - name: Download SteamOS Recovery Image
+      - name: Descargar Arch Linux Bootstrap
         run: |
-          echo "📥 Descargando imagen del instalador oficial..."
-          wget -q -O steamos-recovery.img.bz2 https://steamdeck-images.steamos.cloud/recovery/steamdeck-repair-latest.img.bz2
+          curl -L -o archlinux-bootstrap.tar.zst https://rackspace.com
+          sudo tar --numeric-owner -xaf archlinux-bootstrap.tar.zst
+          sudo mount --bind root.x86_64 root.x86_64
 
-      - name: Extract Recovery Image
+      - name: Crear imagen de disco virtual (4.5GB base)
         run: |
-          echo "📦 Extrayendo el instalador..."
-          7z x steamos-recovery.img.bz2 -y
-          IMG_NAME=$(ls *.img | head -n 1)
-          echo "INSTALLER_IMG=$IMG_NAME" >> $GITHUB_ENV
+          truncate -s 4500M steamos-lite.img
+          parted -s steamos-lite.img mklabel gpt
+          parted -s steamos-lite.img mkpart ESP fat32 1MiB 257MiB
+          parted -s steamos-lite.img set 1 esp on
+          parted -s steamos-lite.img mkpart ROOT btrfs 257MiB 100%
 
-      - name: Create Target Disk and Run Silent Installation
+          LOOP_DEV=$(sudo losetup -fP --show steamos-lite.img)
+          echo "LOOP_DEV=$LOOP_DEV" >> $GITHUB_ENV
+
+          sudo mkfs.fat -F32 ${LOOP_DEV}p1
+          sudo mkfs.btrfs -f -L "STEAMOS_LITE" ${LOOP_DEV}p2
+
+          sudo mkdir -p root.x86_64/mnt/target
+          sudo mount -o compress=zstd:3 ${LOOP_DEV}p2 root.x86_64/mnt/target
+          sudo mkdir -p root.x86_64/mnt/target/boot
+          sudo mount ${LOOP_DEV}p1 root.x86_64/mnt/target/boot
+
+      - name: Configurar Pacman e instalar sistema base mínimo
         run: |
-          echo "💽 Creando un disco virtual en blanco de 64GB..."
-          qemu-img create -f raw steamos_final_instalado.img 64G
-
-          echo "⚙️ Montando dispositivos loop..."
-          sudo losetup -fP "${{ env.INSTALLER_IMG }}"
-          LOOP_INSTALLER=$(losetup -a | grep "${{ env.INSTALLER_IMG }}" | awk -F: '{print $1}')
+          echo 'Server = https://rackspace.com' | sudo tee root.x86_64/etc/pacman.d/mirrorlist
           
-          sudo losetup -fP steamos_final_instalado.img
-          LOOP_TARGET=$(losetup -a | grep "steamos_final_instalado.img" | awk -F: '{print $1}')
+          # Habilitar multilib (mínimo necesario para Steam)
+          sudo sed -i '/\[multilib\]/,/Include/s/^#//' root.x86_64/etc/pacman.conf
 
-          echo "🛠️ Adaptando script oficial de Valve para instalación desatendida..."
-          mkdir -p ./installer_root
-          sudo mount "${LOOP_INSTALLER}p2" ./installer_root || sudo mount "${LOOP_INSTALLER}p3" ./installer_root
-          cp -r ./installer_root/home/deck/tools ./tools_copiadas
-          sudo umount ./installer_root
+          # Seleccionar drivers gráficos según elección
+          GPU_PKGS=""
+          if [ "${{ github.event.inputs.gpu_driver }}" == "amd" ]; then
+            GPU_PKGS="mesa lib32-mesa vulkan-radeon lib32-vulkan-radeon xf86-video-amdgpu"
+          elif [ "${{ github.event.inputs.gpu_driver }}" == "intel" ]; then
+            GPU_PKGS="mesa lib32-mesa vulkan-intel lib32-vulkan-intel"
+          elif [ "${{ github.event.inputs.gpu_driver }}" == "nvidia" ]; then
+            GPU_PKGS="nvidia nvidia-utils lib32-nvidia-utils nvidia-settings egl-wayland"
+          else
+            GPU_PKGS="mesa lib32-mesa vulkan-radeon lib32-vulkan-radeon vulkan-intel lib32-vulkan-intel nvidia nvidia-utils lib32-nvidia-utils egl-wayland"
+          fi
 
-          sed -i "s|DISK=/dev/nvme0n1|DISK=${LOOP_TARGET}|g" ./tools_copiadas/repair_device.sh
-          sed -i "s|DISK_SUFFIX=p|DISK_SUFFIX=p|g" ./tools_copiadas/repair_device.sh
-          sed -i 's|zenity --question|true|g' ./tools_copiadas/repair_device.sh
-          sed -i 's|zenity --info|echo|g' ./tools_copiadas/repair_device.sh
+          sudo root.x86_64/bin/arch-chroot root.x86_64 /bin/bash -c "
+            pacman-key --init
+            pacman-key --populate archlinux
+            pacstrap -K /mnt/target base linux linux-firmware-whence networkmanager bluez bluez-utils pipewire pipewire-pulse wireplumber gamescope steam noto-fonts sudo parted $GPU_PKGS --noconfirm
+          "
 
-          echo "🚀 Ejecutando instalación de SteamOS..."
-          sudo chmod +x ./tools_copiadas/repair_device.sh
-          sudo ./tools_copiadas/repair_device.sh all || echo "Ignorando advertencias de reinicio"
-
-          echo "🔧 Asegurando autoreparación de GPT para expansión de disco..."
-          # Al crear la imagen en un entorno de 64GB, la tabla GPT secundaria queda fija en ese tamaño.
-          # Al flashearla en un disco de 512GB o 1TB, las herramientas de abajo le dicen a la GPT
-          # que se mueva al final del nuevo almacenamiento físico verdadero para permitir la expansión.
-          sudo sgdisk -e steamos_final_instalado.img
-
-          echo "🧹 Desmontando dispositivos..."
-          sudo losetup -d $LOOP_INSTALLER
-          sudo losetup -d $LOOP_TARGET
-
-      - name: Compress Installed Image (Split for GitHub Limits)
+      - name: Configurar idioma español, arranque directo a Steam y auto-expansión
         run: |
-          echo "🗜️ Comprimiendo el sistema operativo ya instalado..."
-          7z a -v2g steamos_final_listo.7z steamos_final_instalado.img
+          TARGET="root.x86_64/mnt/target"
+          LOCALE_SEL="${{ github.event.inputs.locale_region }}"
+          sudo genfstab -U $TARGET | sudo tee $TARGET/etc/fstab
 
-      - name: Upload Installed OS as Artifact
+          # Configurar módulos y parámetros específicos si incluye NVIDIA
+          KERNEL_OPTS=""
+          if [ "${{ github.event.inputs.gpu_driver }}" == "nvidia" ] || [ "${{ github.event.inputs.gpu_driver }}" == "all" ]; then
+            KERNEL_OPTS="nvidia-drm.modeset=1 nvidia-drm.fbdev=1"
+            sudo sed -i 's/^MODULES=()/MODULES=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)/' $TARGET/etc/mkinitcpio.conf
+          fi
+
+          sudo arch-chroot $TARGET /bin/bash -c "
+            # Configurar idioma español y teclado
+            sed -i \"s/^#$LOCALE_SEL/$LOCALE_SEL/\" /etc/locale.gen
+            sed -i 's/^#es_ES.UTF-8/es_ES.UTF-8/' /etc/locale.gen
+            locale-gen
+            echo \"LANG=$LOCALE_SEL\" > /etc/locale.conf
+            echo 'KEYMAP=es' > /etc/vconsole.conf
+
+            # Regenerar initramfs si se añadieron módulos NVIDIA
+            mkinitcpio -P
+
+            # Usuario sin contraseña para consola
+            useradd -m -G wheel,audio,video,render -s /bin/bash gamer
+            passwd -d gamer
+            echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' >> /etc/sudoers
+
+            # Habilitar servicios esenciales
+            systemctl enable NetworkManager
+            systemctl enable bluetooth
+
+            # Auto-login en tty1
+            mkdir -p /etc/systemd/system/getty@tty1.service.d
+            cat <<EOF > /etc/systemd/system/getty@tty1.service.d/autologin.conf
+          [Service]
+          ExecStart=
+          ExecStart=-/sbin/agetty -o '-p -f -- \\u' --noclear --autologin gamer %I \$TERM
+          EOF
+
+            # Iniciar Gamescope + Steam en español automáticamente al entrar
+            cat <<EOF > /home/gamer/.bash_profile
+          export LANG=$LOCALE_SEL
+          export LC_ALL=$LOCALE_SEL
+          if [ -z \"\$DISPLAY\" ] && [ \"\$(tty)\" = \"/dev/tty1\" ]; then
+            exec gamescope -e -- steam -gamepadui -language spanish
+          fi
+          EOF
+            chown gamer:gamer /home/gamer/.bash_profile
+
+            # Script de auto-expansión de partición en el primer arranque
+            cat <<EOF > /usr/local/bin/expand-rootfs.sh
+          #!/bin/bash
+          ROOT_PART=\$(findmnt -n -o SOURCE /)
+          DISK=\$(lsblk -no pkname \$ROOT_PART)
+          PART_NUM=\$(echo \$ROOT_PART | grep -o '[0-9]*\$')
+          parted -s /dev/\$DISK resizepart \$PART_NUM 100%
+          btrfs filesystem resize max /
+          systemctl disable expand-rootfs.service
+          EOF
+            chmod +x /usr/local/bin/expand-rootfs.sh
+
+            cat <<EOF > /etc/systemd/system/expand-rootfs.service
+          [Unit]
+          Description=Expandir particion raiz al maximo
+          After=local-fs.target
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/bin/expand-rootfs.sh
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+            systemctl enable expand-rootfs.service
+
+            # Instalar gestor de arranque UEFI (systemd-boot)
+            bootctl install
+            ROOT_UUID=\$(blkid -s UUID -o value \$(findmnt -n -o SOURCE /))
+            cat <<EOF > /boot/loader/loader.conf
+          default arch.conf
+          timeout 0
+          EOF
+            cat <<EOF > /boot/loader/entries/arch.conf
+          title   SteamOS Lite
+          linux   /vmlinuz-linux
+          initrd  /initramfs-linux.img
+          options root=UUID=\$ROOT_UUID rootflags=subvol=/ rw quiet splash $KERNEL_OPTS
+          EOF
+          "
+
+      - name: Desmontar y comprimir imagen final
+        run: |
+          sudo umount -R root.x86_64/mnt/target
+          sudo umount root.x86_64
+          sudo losetup -d ${{ env.LOOP_DEV }}
+          zstd -T0 -9 steamos-lite.img -o steamos-lite.img.zst
+
+      - name: Subir imagen como Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: steamos-auto-expanding-img
-          path: steamos_final_listo.7z.*
-          retention-days: 3
+          name: steamos-lite-pc
+          path: steamos-lite.img.zst
