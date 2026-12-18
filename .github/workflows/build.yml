@@ -47,6 +47,7 @@ jobs:
           set -euo pipefail
 
           sudo apt-get update
+
           sudo apt-get install -y \
             arch-install-scripts \
             btrfs-progs \
@@ -171,6 +172,7 @@ jobs:
             if [[ -b "$EFI_PART" && -b "$ROOT_PART" ]]; then
               break
             fi
+
             sleep 1
             sudo partprobe "$LOOP_DEVICE"
           done
@@ -465,19 +467,15 @@ jobs:
 
           ROOT_UUID=$(sudo blkid -s UUID -o value "$ROOT_PART")
 
-          # Generar fstab
           sudo genfstab -U /mnt/target \
             | sudo tee /mnt/target/etc/fstab > /dev/null
 
-          # Comprobar bootctl dentro del Arch instalado.
           if ! sudo test -x /mnt/target/usr/bin/bootctl; then
             echo "ERROR: bootctl no está instalado en Arch Linux."
             sudo arch-chroot /mnt/target pacman -Q systemd
             exit 1
           fi
 
-          # Instalar systemd-boot sin intentar modificar la NVRAM
-          # del entorno virtual de GitHub Actions.
           sudo arch-chroot /mnt/target \
             /usr/bin/bootctl --esp-path=/boot --no-variables install
 
@@ -497,7 +495,6 @@ jobs:
           options root=UUID=$ROOT_UUID rw rootfstype=btrfs
           EOF
 
-          # Validaciones
           sudo test -f /mnt/target/boot/vmlinuz-linux-zen
           sudo test -f /mnt/target/boot/initramfs-linux-zen.img
           sudo test -f /mnt/target/boot/loader/entries/steamos-lite.conf
@@ -564,12 +561,12 @@ jobs:
 
           echo "Nuevo tamaño de Btrfs: ${TARGET_MIB} MiB"
 
-          # Reducir primero Btrfs.
+          # Reducir Btrfs antes de reducir la partición.
           sudo btrfs filesystem resize "${TARGET_MIB}M" /mnt/target
 
           sudo sync
 
-          # Desmontar los bind mounts y el sistema de archivos.
+          # Desmontar todos los montajes del sistema.
           sudo umount -R "$BOOTSTRAP/mnt/target"
           sudo umount "$BOOTSTRAP/var/cache/pacman/pkg"
           sudo umount -R /mnt/target
@@ -580,30 +577,32 @@ jobs:
 
           echo "Nuevo final de partición raíz: ${END_MIB} MiB"
 
-          # Reducir la partición raíz.
-          sudo parted -s "$LOOP_DEVICE" \
-            resizepart 2 "${END_MIB}MiB"
-
-          sudo partprobe "$LOOP_DEVICE"
-          sudo sync
-
-          # Desconectar loop antes de truncar.
+          # Desconectar el loop ANTES de modificar la GPT.
           sudo losetup -d "$LOOP_DEVICE"
 
-          # Margen para la GPT secundaria.
+          echo "Dispositivo loop desconectado."
+
+          # Modificar la tabla de particiones directamente en el IMG.
+          sudo parted -s "$IMAGE" \
+            resizepart 2 "${END_MIB}MiB"
+
+          # Dejar espacio para la GPT secundaria.
           FINAL_MIB=$((END_MIB + 2))
 
           echo "Nuevo tamaño de imagen: ${FINAL_MIB} MiB"
 
+          # Reducir físicamente el archivo.
           truncate -s "${FINAL_MIB}M" "$IMAGE"
 
           # Reubicar la GPT secundaria al final de la imagen.
           sudo sgdisk -e "$IMAGE"
+
+          # Validar tabla de particiones.
           sudo sgdisk -v "$IMAGE"
 
           sudo sync
 
-          echo "Imagen reducida correctamente:"
+          echo "Reducción completada correctamente."
           ls -lh "$IMAGE"
 
       - name: Unmount image and cleanup
