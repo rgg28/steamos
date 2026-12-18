@@ -89,6 +89,11 @@ jobs:
             exit 1
           fi
 
+          if [[ ! -x "$BOOTSTRAP/usr/bin/pacman" ]]; then
+            echo "ERROR: No se encontró pacman en el bootstrap."
+            exit 1
+          fi
+
           echo "BOOTSTRAP=$BOOTSTRAP" >> "$GITHUB_ENV"
 
       - name: Configure Arch Linux repositories
@@ -102,12 +107,14 @@ jobs:
           sudo sed -i 's/^#Color/Color/' \
             "$BOOTSTRAP/etc/pacman.conf"
 
-          sudo sed -i \
-            -e 's/^#\[multilib\]/[multilib]/' \
-            -e 's|^#Include = /etc/pacman.d/mirrorlist|Include = /etc/pacman.d/mirrorlist|' \
+          sudo sed -i 's/^#\[multilib\]/[multilib]/' \
             "$BOOTSTRAP/etc/pacman.conf"
 
-          echo "Inicializando el keyring de Arch Linux..."
+          sudo sed -i \
+            '/^\[multilib\]/,/^$/ s/^#//' \
+            "$BOOTSTRAP/etc/pacman.conf"
+
+          echo "Inicializando keyring..."
 
           sudo arch-chroot "$BOOTSTRAP" /bin/bash -c '
             set -e
@@ -115,7 +122,17 @@ jobs:
             pacman-key --populate archlinux
           '
 
-          echo "Repositorios y keyring configurados."
+          echo "Instalando arch-install-scripts en el bootstrap..."
+
+          sudo arch-chroot "$BOOTSTRAP" \
+            pacman -Sy --needed --noconfirm arch-install-scripts
+
+          if [[ ! -x "$BOOTSTRAP/usr/bin/pacstrap" ]]; then
+            echo "ERROR: No se pudo instalar pacstrap en el bootstrap."
+            exit 1
+          fi
+
+          echo "Bootstrap preparado correctamente."
 
       - name: Create GPT disk image
         run: |
@@ -286,14 +303,26 @@ jobs:
               ;;
           esac
 
+          echo "Comprobando herramientas de instalación..."
+
+          for TOOL in pacman pacman-key pacstrap; do
+            if [[ ! -x "$BOOTSTRAP/usr/bin/$TOOL" ]]; then
+              echo "ERROR: Falta $TOOL en el bootstrap."
+              exit 1
+            fi
+          done
+
           echo "Instalando sistema base y controlador: $GPU_DRIVER"
 
-          sudo pacstrap \
-            -C "$BOOTSTRAP/etc/pacman.conf" \
+          sudo arch-chroot "$BOOTSTRAP" \
+            /usr/bin/pacstrap \
+            -C /etc/pacman.conf \
             -K \
             /mnt/target \
             "${BASE_PKGS[@]}" \
             "${GPU_PKGS[@]}"
+
+          echo "Instalación de paquetes completada."
 
       - name: Configure installed system
         run: |
@@ -316,13 +345,11 @@ jobs:
 
           hwclock --systohc
 
-          if ! grep -q "^#${LOCALE_REGION} UTF-8" /etc/locale.gen; then
-            if ! grep -q "^${LOCALE_REGION} UTF-8" /etc/locale.gen; then
-              echo "${LOCALE_REGION} UTF-8" >> /etc/locale.gen
-            fi
-          else
+          if grep -q "^#${LOCALE_REGION} UTF-8" /etc/locale.gen; then
             sed -i "s/^#${LOCALE_REGION} UTF-8/${LOCALE_REGION} UTF-8/" \
               /etc/locale.gen
+          elif ! grep -q "^${LOCALE_REGION} UTF-8" /etc/locale.gen; then
+            echo "${LOCALE_REGION} UTF-8" >> /etc/locale.gen
           fi
 
           locale-gen
@@ -411,9 +438,9 @@ jobs:
 
           echo "Expandiendo partición raíz: $DISK $PART_NUMBER"
 
-          growpart "$DISK" "$PART_NUMBER" || true
-          partprobe "$DISK" || true
-          udevadm settle || true
+          growpart "$DISK" "$PART_NUMBER"
+          partprobe "$DISK"
+          udevadm settle
 
           btrfs filesystem resize max /
 
@@ -519,6 +546,8 @@ jobs:
           sudo arch-chroot /mnt/target \
             pacman -Scc --noconfirm
 
+          sudo rm -rf "$BOOTSTRAP/var/cache/pacman/pkg/"*
+
       - name: Shrink Btrfs and disk image
         run: |
           set -euo pipefail
@@ -552,16 +581,13 @@ jobs:
 
           sudo sync
 
-          # Desmontar los sistemas de archivos.
           sudo umount -R "$BOOTSTRAP/mnt/target"
           sudo umount -R /mnt/target
 
-          # Desconectar loop.
           sudo losetup -d "$LOOP_DEVICE"
 
           echo "Dispositivo loop desconectado."
 
-          # Leer sector inicial de la partición raíz.
           PARTITION_INFO=$(sudo sgdisk -i 2 "$IMAGE")
 
           START_SECTOR=$(echo "$PARTITION_INFO" |
@@ -584,7 +610,6 @@ jobs:
           echo "Sector inicial: $START_SECTOR"
           echo "Sector final nuevo: $END_SECTOR"
 
-          # Reconstruir la entrada GPT de la partición raíz.
           sudo sgdisk \
             --delete=2 \
             --new="2:${START_SECTOR}:${END_SECTOR}" \
@@ -596,13 +621,9 @@ jobs:
 
           echo "Tamaño final: ${FINAL_MIB} MiB"
 
-          # Reducir el archivo de imagen.
           truncate -s "${FINAL_MIB}M" "$IMAGE"
 
-          # Mover la GPT secundaria al nuevo final.
           sudo sgdisk -e "$IMAGE"
-
-          # Verificar GPT.
           sudo sgdisk -v "$IMAGE"
 
           sudo sync
