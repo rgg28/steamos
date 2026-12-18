@@ -156,8 +156,7 @@ jobs:
           sudo parted -s "$LOOP_DEVICE" \
             mkpart ESP fat32 1MiB 513MiB
 
-          sudo parted -s "$LOOP_DEVICE" \
-            set 1 esp on
+          sudo parted -s "$LOOP_DEVICE" set 1 esp on
 
           sudo parted -s "$LOOP_DEVICE" \
             mkpart primary btrfs 513MiB 100%
@@ -211,6 +210,7 @@ jobs:
 
           BASE_PKGS=(
             base
+            systemd
             linux-zen
             linux-zen-headers
             linux-firmware
@@ -231,7 +231,6 @@ jobs:
             xz
             zstd
             networkmanager
-            systemd
             dbus
             polkit
             dkms
@@ -460,8 +459,7 @@ jobs:
 
           CHROOT
 
-     
-     - name: Configure fstab and systemd-boot
+      - name: Configure fstab and systemd-boot
         run: |
           set -euo pipefail
 
@@ -471,17 +469,18 @@ jobs:
           sudo genfstab -U /mnt/target \
             | sudo tee /mnt/target/etc/fstab > /dev/null
 
-          # Verificar que bootctl esté instalado en Arch.
+          # Comprobar bootctl dentro del Arch instalado.
           if ! sudo test -x /mnt/target/usr/bin/bootctl; then
-            echo "Instalando systemd-boot..."
-            sudo arch-chroot /mnt/target pacman -S --noconfirm systemd
+            echo "ERROR: bootctl no está instalado en Arch Linux."
+            sudo arch-chroot /mnt/target pacman -Q systemd
+            exit 1
           fi
 
-          # Instalar systemd-boot desde el sistema Arch.
+          # Instalar systemd-boot sin intentar modificar la NVRAM
+          # del entorno virtual de GitHub Actions.
           sudo arch-chroot /mnt/target \
-            bootctl --esp-path=/boot install
+            /usr/bin/bootctl --esp-path=/boot --no-variables install
 
-          # Configurar el cargador.
           sudo mkdir -p /mnt/target/boot/loader/entries
 
           sudo tee /mnt/target/boot/loader/loader.conf > /dev/null <<'EOF'
@@ -506,6 +505,20 @@ jobs:
 
           echo "systemd-boot configurado correctamente."
 
+      - name: Validate installation
+        run: |
+          set -euo pipefail
+
+          sudo arch-chroot /mnt/target pacman -Q linux-zen
+          sudo arch-chroot /mnt/target pacman -Q linux-zen-headers
+          sudo arch-chroot /mnt/target pacman -Q systemd
+          sudo arch-chroot /mnt/target pacman -Q gamescope
+          sudo arch-chroot /mnt/target pacman -Q steam
+
+          sudo test -f /mnt/target/etc/hostname
+          sudo test -f /mnt/target/etc/fstab
+          sudo test -f /mnt/target/boot/loader/entries/steamos-lite.conf
+          sudo test -x /mnt/target/usr/local/sbin/steamos-expand-root
 
       - name: Clean package caches
         run: |
@@ -542,9 +555,8 @@ jobs:
 
           echo "Espacio Btrfs asignado: $ALLOCATED bytes"
 
-          # Margen adicional para evitar dejar Btrfs sin espacio operativo.
+          # Margen adicional de 2 GiB.
           MARGIN=$((2 * 1024 * 1024 * 1024))
-
           TARGET_BYTES=$((ALLOCATED + MARGIN))
 
           # Redondear hacia arriba a MiB.
@@ -552,7 +564,7 @@ jobs:
 
           echo "Nuevo tamaño de Btrfs: ${TARGET_MIB} MiB"
 
-          # Reducir el sistema de archivos antes de reducir la partición.
+          # Reducir primero Btrfs.
           sudo btrfs filesystem resize "${TARGET_MIB}M" /mnt/target
 
           sudo sync
@@ -564,7 +576,6 @@ jobs:
 
           # La partición raíz comienza en 513 MiB.
           ROOT_START=513
-
           END_MIB=$((ROOT_START + TARGET_MIB))
 
           echo "Nuevo final de partición raíz: ${END_MIB} MiB"
@@ -576,10 +587,10 @@ jobs:
           sudo partprobe "$LOOP_DEVICE"
           sudo sync
 
-          # Desconectar el loop antes de truncar el archivo.
+          # Desconectar loop antes de truncar.
           sudo losetup -d "$LOOP_DEVICE"
 
-          # Dejar espacio adicional para la tabla GPT secundaria.
+          # Margen para la GPT secundaria.
           FINAL_MIB=$((END_MIB + 2))
 
           echo "Nuevo tamaño de imagen: ${FINAL_MIB} MiB"
