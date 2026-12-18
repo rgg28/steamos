@@ -99,20 +99,23 @@ jobs:
           Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
           EOF
 
-          sudo sed -i \
-            's/^#Color/Color/' \
+          sudo sed -i 's/^#Color/Color/' \
             "$BOOTSTRAP/etc/pacman.conf"
 
           sudo sed -i \
-            '/^\[multilib\]/,/^Include/s/^#//' \
+            -e 's/^#\[multilib\]/[multilib]/' \
+            -e 's|^#Include = /etc/pacman.d/mirrorlist|Include = /etc/pacman.d/mirrorlist|' \
             "$BOOTSTRAP/etc/pacman.conf"
+
+          echo "Inicializando el keyring de Arch Linux..."
 
           sudo arch-chroot "$BOOTSTRAP" /bin/bash -c '
             set -e
             pacman-key --init
             pacman-key --populate archlinux
-            pacman -Sy --noconfirm archlinux-keyring
           '
+
+          echo "Repositorios y keyring configurados."
 
       - name: Create GPT disk image
         run: |
@@ -173,15 +176,6 @@ jobs:
           set -euo pipefail
 
           sudo mkdir -p "$BOOTSTRAP/mnt/target"
-          sudo mkdir -p "$BOOTSTRAP/var/cache/pacman/pkg"
-
-          sudo mount --bind \
-            "$BOOTSTRAP" \
-            "$BOOTSTRAP"
-
-          sudo mount --bind \
-            "$BOOTSTRAP/var/cache/pacman/pkg" \
-            "$BOOTSTRAP/var/cache/pacman/pkg"
 
           sudo mount --rbind \
             /mnt/target \
@@ -292,6 +286,8 @@ jobs:
               ;;
           esac
 
+          echo "Instalando sistema base y controlador: $GPU_DRIVER"
+
           sudo pacstrap \
             -C "$BOOTSTRAP/etc/pacman.conf" \
             -K \
@@ -305,7 +301,12 @@ jobs:
 
           ROOT=/mnt/target
 
-          sudo arch-chroot "$ROOT" /bin/bash -s <<'CHROOT'
+          sudo arch-chroot "$ROOT" \
+            /usr/bin/env \
+            "LOCALE_REGION=$LOCALE_REGION" \
+            "GPU_DRIVER=$GPU_DRIVER" \
+            /bin/bash -s <<'CHROOT'
+
           set -euo pipefail
 
           echo "steamos-lite" > /etc/hostname
@@ -315,17 +316,18 @@ jobs:
 
           hwclock --systohc
 
-          sed -i "s/^#${LOCALE_REGION}/${LOCALE_REGION}/" /etc/locale.gen
-
-          if ! grep -q "^${LOCALE_REGION} UTF-8" /etc/locale.gen; then
-            echo "${LOCALE_REGION} UTF-8" >> /etc/locale.gen
+          if ! grep -q "^#${LOCALE_REGION} UTF-8" /etc/locale.gen; then
+            if ! grep -q "^${LOCALE_REGION} UTF-8" /etc/locale.gen; then
+              echo "${LOCALE_REGION} UTF-8" >> /etc/locale.gen
+            fi
+          else
+            sed -i "s/^#${LOCALE_REGION} UTF-8/${LOCALE_REGION} UTF-8/" \
+              /etc/locale.gen
           fi
 
           locale-gen
 
-          cat > /etc/locale.conf <<EOF
-          LANG=${LOCALE_REGION}
-          EOF
+          echo "LANG=${LOCALE_REGION}" > /etc/locale.conf
 
           echo "KEYMAP=es" > /etc/vconsole.conf
 
@@ -381,6 +383,7 @@ jobs:
           chown -R gamer:gamer /home/gamer
 
           mkinitcpio -P
+
           CHROOT
 
       - name: Configure automatic disk expansion
@@ -394,7 +397,6 @@ jobs:
           set -euo pipefail
 
           ROOT_SOURCE=$(findmnt -n -o SOURCE /)
-
           ROOT_DEVICE=$(readlink -f "$ROOT_SOURCE")
 
           PARENT=$(lsblk -no PKNAME "$ROOT_DEVICE" | head -n1)
@@ -410,9 +412,7 @@ jobs:
           echo "Expandiendo partición raíz: $DISK $PART_NUMBER"
 
           growpart "$DISK" "$PART_NUMBER" || true
-
           partprobe "$DISK" || true
-
           udevadm settle || true
 
           btrfs filesystem resize max /
@@ -450,7 +450,7 @@ jobs:
             sudo tee "$ROOT/etc/fstab" > /dev/null
 
           if [[ ! -x "$ROOT/usr/bin/bootctl" ]]; then
-            echo "ERROR: No se encontró bootctl en el sistema instalado."
+            echo "ERROR: No se encontró bootctl."
             exit 1
           fi
 
@@ -507,7 +507,8 @@ jobs:
             fi
           done
 
-          sudo arch-chroot "$ROOT" pacman -Q linux-zen steam gamescope
+          sudo arch-chroot "$ROOT" \
+            pacman -Q linux-zen steam gamescope
 
           echo "Instalación validada correctamente."
 
@@ -517,8 +518,6 @@ jobs:
 
           sudo arch-chroot /mnt/target \
             pacman -Scc --noconfirm
-
-          sudo rm -rf "$BOOTSTRAP/var/cache/pacman/pkg/"*
 
       - name: Shrink Btrfs and disk image
         run: |
@@ -543,29 +542,26 @@ jobs:
 
           echo "Espacio Btrfs asignado: $ALLOCATED bytes"
 
-          # Margen de seguridad de 2 GiB.
           MARGIN=$((2 * 1024 * 1024 * 1024))
           TARGET_BYTES=$((ALLOCATED + MARGIN))
           TARGET_MIB=$(((TARGET_BYTES + 1048575) / 1048576))
 
-          echo "Nuevo tamaño de Btrfs: ${TARGET_MIB} MiB"
+          echo "Nuevo tamaño Btrfs: ${TARGET_MIB} MiB"
 
-          # Reducir primero el sistema de archivos.
           sudo btrfs filesystem resize "${TARGET_MIB}M" /mnt/target
 
           sudo sync
 
-          # Desmontar todos los sistemas de archivos.
+          # Desmontar los sistemas de archivos.
           sudo umount -R "$BOOTSTRAP/mnt/target"
-          sudo umount "$BOOTSTRAP/var/cache/pacman/pkg"
           sudo umount -R /mnt/target
 
-          # Desconectar el dispositivo loop.
+          # Desconectar loop.
           sudo losetup -d "$LOOP_DEVICE"
 
           echo "Dispositivo loop desconectado."
 
-          # Obtener el sector inicial real de la partición raíz.
+          # Leer sector inicial de la partición raíz.
           PARTITION_INFO=$(sudo sgdisk -i 2 "$IMAGE")
 
           START_SECTOR=$(echo "$PARTITION_INFO" |
@@ -580,7 +576,6 @@ jobs:
             exit 1
           fi
 
-          # Imagen creada con sectores de 512 bytes.
           SECTORS_PER_MIB=2048
 
           PARTITION_SECTORS=$((TARGET_MIB * SECTORS_PER_MIB))
@@ -589,31 +584,30 @@ jobs:
           echo "Sector inicial: $START_SECTOR"
           echo "Sector final nuevo: $END_SECTOR"
 
-          # Modificar GPT sin confirmaciones interactivas.
+          # Reconstruir la entrada GPT de la partición raíz.
           sudo sgdisk \
             --delete=2 \
             --new="2:${START_SECTOR}:${END_SECTOR}" \
             --typecode=2:8300 \
             "$IMAGE"
 
-          # Tamaño final: ESP + raíz + espacio para GPT secundaria.
           END_MIB=$((513 + TARGET_MIB))
           FINAL_MIB=$((END_MIB + 2))
 
-          echo "Tamaño final de imagen: ${FINAL_MIB} MiB"
+          echo "Tamaño final: ${FINAL_MIB} MiB"
 
-          # Recortar físicamente el archivo.
+          # Reducir el archivo de imagen.
           truncate -s "${FINAL_MIB}M" "$IMAGE"
 
-          # Reubicar la GPT secundaria al nuevo final.
+          # Mover la GPT secundaria al nuevo final.
           sudo sgdisk -e "$IMAGE"
 
-          # Verificar la tabla GPT.
+          # Verificar GPT.
           sudo sgdisk -v "$IMAGE"
 
           sudo sync
 
-          echo "Reducción completada correctamente."
+          echo "Reducción completada."
           ls -lh "$IMAGE"
 
       - name: Cleanup
@@ -622,7 +616,6 @@ jobs:
           set +e
 
           sudo umount -R "$BOOTSTRAP/mnt/target" 2>/dev/null
-          sudo umount "$BOOTSTRAP/var/cache/pacman/pkg" 2>/dev/null
           sudo umount -R /mnt/target 2>/dev/null
 
           if [[ -n "${LOOP_DEVICE:-}" ]]; then
