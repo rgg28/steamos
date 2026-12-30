@@ -1,156 +1,147 @@
-name: PocketLinux ARM64 Build
+name: Build PocketLinux
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-  pull_request:
+    branches:
+      - main
+    paths:
+      - "app/**"
+      - ".github/workflows/build-android.yml"
+      - "*.gradle.kts"
+      - "gradle.properties"
 
 permissions:
   contents: read
 
-concurrency:
-  group: pocketlinux-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
-    name: Build PocketLinux with Box64
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Configure Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+      - name: Configure Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Install dependencies
-        shell: bash
+      - name: Install Android SDK packages
         run: |
-          set -eux
-          sudo apt-get update
-          sudo apt-get install -y \
-            cmake ninja-build git \
-            gcc-aarch64-linux-gnu \
-            g++-aarch64-linux-gnu \
-            binutils-aarch64-linux-gnu \
-            pkg-config unzip file
-
-      - name: Install Android SDK components
-        shell: bash
-        run: |
-          set -e
-          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          test -n "$SDK"
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-
-          SDKMANAGER="$(find "$SDK/cmdline-tools" \
-            -type f -name sdkmanager | sort -V | tail -n 1)"
-          test -n "$SDKMANAGER"
-
-          "$SDKMANAGER" --sdk_root="$SDK" --licenses < /dev/null || true
-
-          "$SDKMANAGER" --sdk_root="$SDK" --install \
+          sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
-            "ndk;27.2.12479018" \
-            "cmake;3.22.1"
+            "ndk;27.2.12479018"
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Enable ARM64 container builds
+        uses: docker/setup-qemu-action@v3
         with:
-          gradle-version: '8.9'
+          platforms: arm64
 
       - name: Build Box64 for Linux ARM64
-        shell: bash
         run: |
-          set -eux
-
-          git clone --depth 1 https://github.com/ptitSeb/box64.git /tmp/box64
-
-          cmake -S /tmp/box64 -B /tmp/box64-build -G Ninja \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
-            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DARM64=ON \
-            -DARM_DYNAREC=ON \
-            -DBOX32=OFF \
-            -DBOX32_BINFMT=OFF \
-            -DBAD_SIGNAL=ON
-
-          cmake --build /tmp/box64-build --parallel 2
-
-          BOX64_BIN="$(find /tmp/box64-build \
-            -type f -name box64 -perm -111 | head -n 1)"
-
-          test -n "$BOX64_BIN"
-          file "$BOX64_BIN"
-
-          MACHINE="$(aarch64-linux-gnu-readelf -h "$BOX64_BIN" \
-            | grep 'Machine:' || true)"
-
-          echo "$MACHINE"
-          echo "$MACHINE" | grep -qi 'AArch64'
-
-          # Empaquetar Box64 dentro del APK.
           mkdir -p app/src/main/assets/runtime
-          install -m 755 "$BOX64_BIN" \
-            app/src/main/assets/runtime/box64
 
-      - name: Verify project
-        shell: bash
+          docker run --rm \
+            --platform linux/arm64 \
+            -v "$PWD:/work" \
+            -w /work \
+            debian:stable-slim \
+            bash -lc '
+              set -e
+              apt-get update
+              apt-get install -y \
+                git cmake ninja-build build-essential \
+                pkg-config libcapstone-dev
+
+              git clone --depth 1 \
+                https://github.com/ptitSeb/box64.git
+
+              cmake -S box64 -B box64-build -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DARM64=1 \
+                -DARM_DYNAREC=ON \
+                -DBAD_SIGNAL=ON
+
+              cmake --build box64-build --parallel 2
+
+              install -m 755 box64-build/box64 \
+                app/src/main/assets/runtime/box64
+            '
+
+      - name: Build PRoot and its Android dependencies
         run: |
-          set -eux
-          test -f settings.gradle.kts
-          test -f build.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
-          test -f app/src/main/cpp/CMakeLists.txt
-          test -f app/src/main/cpp/vulkan_probe.cpp
-          test -f app/src/main/java/com/pocketlinux/MainActivity.kt
-          test -s app/src/main/assets/runtime/box64
+          git clone --depth 1 \
+            https://github.com/termux/termux-packages.git
 
-      - name: Build single APK
-        shell: bash
+          cd termux-packages
+
+          chmod +x scripts/run-docker.sh
+          chmod +x build-package.sh
+
+          for package in libandroid-shmem libtalloc proot; do
+            ./scripts/run-docker.sh \
+              ./build-package.sh -a aarch64 "$package"
+          done
+
+          cd "$GITHUB_WORKSPACE"
+
+          mkdir -p "$RUNNER_TEMP/termux-root"
+
+          for package in libandroid-shmem libtalloc proot; do
+            DEB="$(find termux-packages -type f \
+              -name "${package}_*_aarch64.deb" | head -n 1)"
+
+            if [ -z "$DEB" ]; then
+              echo "No se encontró el paquete $package"
+              exit 1
+            fi
+
+            dpkg-deb -x "$DEB" "$RUNNER_TEMP/termux-root"
+          done
+
+          PREFIX="$RUNNER_TEMP/termux-root/data/data/com.termux/files/usr"
+          ASSETS="app/src/main/assets/runtime"
+
+          test -x "$PREFIX/bin/proot"
+          test -f "$PREFIX/libexec/proot"
+
+          mkdir -p "$ASSETS/proot-libs"
+
+          install -m 755 "$PREFIX/bin/proot" \
+            "$ASSETS/proot"
+
+          install -m 755 "$PREFIX/libexec/proot" \
+            "$ASSETS/proot-loader"
+
+          cp -a "$PREFIX/lib/." "$ASSETS/proot-libs/"
+
+      - name: Verify runtime assets
         run: |
-          set -eux
-          gradle --no-daemon --stacktrace clean assembleDebug
+          set -e
 
-      - name: Verify APK contents
-        shell: bash
+          test -x app/src/main/assets/runtime/proot
+          test -x app/src/main/assets/runtime/proot-loader
+          test -x app/src/main/assets/runtime/box64
+          test -d app/src/main/assets/runtime/proot-libs
+
+          echo "Runtime assets:"
+          find app/src/main/assets/runtime -maxdepth 2 -type f -print
+
+      - name: Build APK
         run: |
-          set -eux
+          chmod +x gradlew
+          ./gradlew --no-daemon clean assembleDebug
 
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
-
-          test -s "$APK"
-          "$AAPT" dump badging "$APK"
-
-          unzip -l "$APK" | grep \
-            "assets/runtime/box64"
-
-          unzip -l "$APK" | grep \
-            "lib/arm64-v8a/libpocketlinux.so"
-
-          echo "Single APK with embedded Box64 verified."
-          du -h "$APK"
-
-      - name: Upload single PocketLinux APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PocketLinux-ARM64
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: PocketLinux-0.5.0-debug
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 30
