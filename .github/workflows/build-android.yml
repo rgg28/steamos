@@ -1,147 +1,61 @@
-name: Build PocketLinux
+name: Build PocketLinux Android
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - main
-    paths:
-      - "app/**"
-      - ".github/workflows/build-android.yml"
-      - "*.gradle.kts"
-      - "gradle.properties"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    name: Build APK
+    runs-on: ubuntu-22.04
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure Java
+      - name: Set up JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
+          cache: gradle
 
       - name: Configure Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager \
+          sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "ndk;27.2.12479018"
 
-      - name: Enable ARM64 container builds
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses || true
 
-      - name: Build Box64 for Linux ARM64
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
         run: |
-          mkdir -p app/src/main/assets/runtime
-
-          docker run --rm \
-            --platform linux/arm64 \
-            -v "$PWD:/work" \
-            -w /work \
-            debian:stable-slim \
-            bash -lc '
-              set -e
-              apt-get update
-              apt-get install -y \
-                git cmake ninja-build build-essential \
-                pkg-config libcapstone-dev
-
-              git clone --depth 1 \
-                https://github.com/ptitSeb/box64.git
-
-              cmake -S box64 -B box64-build -G Ninja \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DARM64=1 \
-                -DARM_DYNAREC=ON \
-                -DBAD_SIGNAL=ON
-
-              cmake --build box64-build --parallel 2
-
-              install -m 755 box64-build/box64 \
-                app/src/main/assets/runtime/box64
-            '
-
-      - name: Build PRoot and its Android dependencies
-        run: |
-          git clone --depth 1 \
-            https://github.com/termux/termux-packages.git
-
-          cd termux-packages
-
-          chmod +x scripts/run-docker.sh
-          chmod +x build-package.sh
-
-          for package in libandroid-shmem libtalloc proot; do
-            ./scripts/run-docker.sh \
-              ./build-package.sh -a aarch64 "$package"
-          done
-
-          cd "$GITHUB_WORKSPACE"
-
-          mkdir -p "$RUNNER_TEMP/termux-root"
-
-          for package in libandroid-shmem libtalloc proot; do
-            DEB="$(find termux-packages -type f \
-              -name "${package}_*_aarch64.deb" | head -n 1)"
-
-            if [ -z "$DEB" ]; then
-              echo "No se encontró el paquete $package"
-              exit 1
-            fi
-
-            dpkg-deb -x "$DEB" "$RUNNER_TEMP/termux-root"
-          done
-
-          PREFIX="$RUNNER_TEMP/termux-root/data/data/com.termux/files/usr"
-          ASSETS="app/src/main/assets/runtime"
-
-          test -x "$PREFIX/bin/proot"
-          test -f "$PREFIX/libexec/proot"
-
-          mkdir -p "$ASSETS/proot-libs"
-
-          install -m 755 "$PREFIX/bin/proot" \
-            "$ASSETS/proot"
-
-          install -m 755 "$PREFIX/libexec/proot" \
-            "$ASSETS/proot-loader"
-
-          cp -a "$PREFIX/lib/." "$ASSETS/proot-libs/"
-
-      - name: Verify runtime assets
-        run: |
-          set -e
-
-          test -x app/src/main/assets/runtime/proot
-          test -x app/src/main/assets/runtime/proot-loader
-          test -x app/src/main/assets/runtime/box64
-          test -d app/src/main/assets/runtime/proot-libs
-
-          echo "Runtime assets:"
-          find app/src/main/assets/runtime -maxdepth 2 -type f -print
-
-      - name: Build APK
-        run: |
-          chmod +x gradlew
+          chmod +x ./gradlew
           ./gradlew --no-daemon clean assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PocketLinux-0.5.0-debug
+          name: PocketLinux-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 14
