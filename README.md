@@ -1,46 +1,61 @@
-
 # PocketLinux
 
-Independent Android ARM64 game library.
+Independent Android ARM64 gaming runtime project.
 
-## Version 0.2.0
+## Version 0.4.0
 
-### Features
+### Current implementation
 
-- Full-screen landscape interface.
-- Big Picture-inspired game library.
-- Game tiles and collection counter.
-- Android Storage Access Framework.
-- Persistent document URI permissions when supported.
-- Add and remove Windows executable entries.
-- Games remain in their original storage location.
-- ARM64 Android APK.
-- No QEMU.
-- No Docker.
-- No DroidDeck fork.
+- Native Android ARM64 application.
+- Native Vulkan physical-device detection.
+- Vulkan loader initialization test.
+- Android device and ABI diagnostics.
+- Shared storage folder selection through SAF.
+- Shared storage read/write/delete test.
+- Private storage read/write/delete test.
+- Native C++ component compiled with Android NDK.
+- GitHub Actions ARM64 APK build.
 
-## Runtime status
+### Architecture
 
-This release implements the game library interface only.
+PocketLinux is an independent project.
 
-It does not yet include:
+It is not a DroidDeck fork.
 
-- Steam client.
-- Wine.
+It does not use QEMU or qemu-user-static.
+
+### Current runtime status
+
+Not yet integrated:
+
+- Linux ARM64 userspace.
+- Steam ARM64 client.
 - FEX.
 - Box64.
+- Wine.
 - Proton.
-- Vulkan translation.
-- Windows executable launching.
+- DXVK.
+- VKD3D-Proton.
+- Gamescope.
+- Android graphics and audio bridge.
 
-A Windows compatibility runtime must be integrated separately.
+### Storage policy
 
-## Build
+PocketLinux does not copy game files during the
+storage diagnostic.
 
-Use GitHub Actions:
+The current SAF test only verifies document-provider
+read/write/delete access.
+
+SAF access does not provide a POSIX filesystem mount.
+Linux runtime compatibility must be tested separately.
+
+### Build
+
+GitHub Actions:
 
 PocketLinux ARM64 Build
 
-Download artifact:
+Artifact:
 
-PocketLinux-ARM64
+PocketLinux-ARM64-0.4.0
