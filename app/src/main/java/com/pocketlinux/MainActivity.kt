@@ -9,677 +9,912 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import android.provider.OpenableColumns
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : Activity() {
 
+    private data class Game(
+        val name: String,
+        val uri: String
+    )
+
     private val prefs by lazy {
-        getSharedPreferences("pocketlinux", MODE_PRIVATE)
+        getSharedPreferences("pocketlinux_library", MODE_PRIVATE)
     }
 
-    private val games = linkedMapOf<String, String>()
+    private val games = mutableListOf<Game>()
 
-    private lateinit var library: GridLayout
-    private lateinit var countLabel: TextView
-    private lateinit var emptyState: TextView
+    private lateinit var root: LinearLayout
+    private lateinit var content: LinearLayout
+    private lateinit var homeButton: Button
+    private lateinit var libraryButton: Button
+    private lateinit var settingsButton: Button
 
-    private val pickExeRequest = 4102
+    private var currentScreen = "HOME"
 
     private val bg = Color.rgb(13, 16, 23)
-    private val panel = Color.rgb(25, 30, 41)
-    private val muted = Color.rgb(151, 163, 183)
-    private val white = Color.rgb(245, 247, 250)
-    private val accent = Color.rgb(25, 190, 112)
+    private val panel = Color.rgb(24, 29, 40)
+    private val panelLight = Color.rgb(33, 40, 54)
+    private val accent = Color.rgb(75, 145, 255)
+    private val white = Color.rgb(240, 243, 250)
+    private val muted = Color.rgb(151, 161, 180)
+    private val green = Color.rgb(75, 200, 140)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSystemBars()
 
-        window.addFlags(
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        )
-
-        hideSystemUI()
         loadGames()
-        renderHome()
+        buildInterface()
     }
 
-    private fun hideSystemUI() {
+    private fun hideSystemBars() {
+        @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility =
             View.SYSTEM_UI_FLAG_FULLSCREEN or
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
             View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemUI()
-    }
-
-    private fun loadGames() {
-        games.clear()
-
-        prefs.all.forEach { (key, value) ->
-            if (value is String) {
-                games[key] = value
-            }
-        }
-    }
-
-    private fun renderHome() {
-
-        val root = LinearLayout(this).apply {
+    private fun buildInterface() {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
-            setPadding(dp(26), dp(18), dp(26), dp(18))
+            setPadding(dp(22), dp(14), dp(22), dp(10))
         }
 
-        // HEADER
-
-        val top = LinearLayout(this).apply {
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val brand = TextView(this).apply {
-            text = "POCKETLINUX"
-            textSize = 22f
-            typeface = Typeface.create(
-                "sans-serif-black",
-                Typeface.BOLD
-            )
+        val logo = TextView(this).apply {
+            text = "POCKET"
+            textSize = 23f
             setTextColor(white)
-            letterSpacing = 0.08f
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
         }
 
-        top.addView(
+        val logoAccent = TextView(this).apply {
+            text = "LINUX"
+            textSize = 23f
+            setTextColor(accent)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+        }
+
+        val logoGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(logo)
+            addView(logoAccent)
+        }
+
+        val subtitle = TextView(this).apply {
+            text = "ANDROID GAMING ENVIRONMENT"
+            textSize = 9f
+            setTextColor(muted)
+            letterSpacing = 0.12f
+        }
+
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(logoGroup)
+            addView(subtitle)
+        }
+
+        header.addView(
             brand,
-            LinearLayout.LayoutParams(0, -2, 1f)
+            LinearLayout.LayoutParams(0, dp(55), 1f)
         )
 
-        top.addView(
-            chip("ARM64  •  ANDROID", accent)
+        val version = TextView(this).apply {
+            text = "ARM64  •  0.3.0"
+            textSize = 11f
+            setTextColor(muted)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = rounded(panelLight, 9)
+        }
+
+        header.addView(version)
+        root.addView(header)
+
+        val divider = View(this).apply {
+            setBackgroundColor(Color.rgb(43, 50, 65))
+        }
+
+        root.addView(
+            divider,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1)
+            ).apply {
+                topMargin = dp(12)
+                bottomMargin = dp(10)
+            }
         )
 
-        root.addView(top)
-
-        // NAVIGATION
-
-        val nav = LinearLayout(this).apply {
+        val navigation = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(15), 0, dp(15))
         }
 
-        nav.addView(navItem("HOME", true))
-        nav.addView(navItem("LIBRARY", false))
-        nav.addView(navItem("SETTINGS", false))
+        homeButton = navButton("HOME")
+        libraryButton = navButton("LIBRARY")
+        settingsButton = navButton("SETTINGS")
 
-        root.addView(nav)
-
-        // HERO
-
-        val hero = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = rounded(
-                Color.rgb(28, 43, 48),
-                22
-            )
-            setPadding(
-                dp(24),
-                dp(20),
-                dp(24),
-                dp(20)
-            )
+        homeButton.setOnClickListener {
+            showScreen("HOME")
         }
 
-        val heroText = LinearLayout(this).apply {
+        libraryButton.setOnClickListener {
+            showScreen("LIBRARY")
+        }
+
+        settingsButton.setOnClickListener {
+            showScreen("SETTINGS")
+        }
+
+        navigation.addView(
+            homeButton,
+            LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                marginEnd = dp(6)
+            }
+        )
+
+        navigation.addView(
+            libraryButton,
+            LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                marginEnd = dp(6)
+            }
+        )
+
+        navigation.addView(
+            settingsButton,
+            LinearLayout.LayoutParams(0, dp(44), 1f)
+        )
+
+        root.addView(navigation)
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            setPadding(0, dp(12), 0, dp(10))
+        }
+
+        content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        heroText.addView(
-            text(
-                "YOUR GAMES. YOUR DEVICE.",
+        scroll.addView(content)
+
+        root.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        setContentView(root)
+        showScreen(currentScreen)
+    }
+
+    private fun showScreen(screen: String) {
+        currentScreen = screen
+        content.removeAllViews()
+
+        updateNavigation()
+
+        when (screen) {
+            "HOME" -> showHome()
+            "LIBRARY" -> showLibrary()
+            "SETTINGS" -> showSettings()
+        }
+    }
+
+    private fun updateNavigation() {
+        setNavState(homeButton, currentScreen == "HOME")
+        setNavState(libraryButton, currentScreen == "LIBRARY")
+        setNavState(settingsButton, currentScreen == "SETTINGS")
+    }
+
+    private fun setNavState(button: Button, selected: Boolean) {
+        button.background = rounded(
+            if (selected) accent else panel,
+            10
+        )
+        button.setTextColor(if (selected) Color.WHITE else muted)
+    }
+
+    private fun navButton(label: String): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            setPadding(dp(8), 0, dp(8), 0)
+            stateListAnimator = null
+        }
+    }
+
+    private fun showHome() {
+        addLabel("WELCOME BACK", 11f, accent, true, 0, 5)
+
+        addLabel(
+            "Your games.\nYour device.",
+            32f,
+            white,
+            true,
+            0,
+            12
+        )
+
+        addLabel(
+            "Your portable gaming library.",
+            15f,
+            muted,
+            false,
+            0,
+            20
+        )
+
+        val hero = panelCard()
+
+        hero.addView(
+            makeLabel(
+                "GAME LIBRARY",
                 12f,
                 accent,
                 true
             )
         )
 
-        heroText.addView(
-            text(
-                "One library.\nYour whole collection.",
-                27f,
+        hero.addView(
+            makeLabel(
+                "${games.size} GAMES ADDED",
+                25f,
                 white,
                 true
             ).apply {
-                setPadding(0, dp(7), 0, dp(5))
+                setPadding(0, dp(8), 0, dp(4))
             }
         )
 
-        heroText.addView(
-            text(
-                "Add Windows games and keep them in their original phone storage location.",
+        hero.addView(
+            makeLabel(
+                "Manage your Windows game collection.",
                 13f,
-                muted,
-                false
+                muted
             )
         )
 
         hero.addView(
-            heroText,
-            LinearLayout.LayoutParams(0, -2, 1f)
-        )
-
-        val addHero = actionButton("+ ADD GAME", accent)
-
-        addHero.setOnClickListener {
-            chooseExecutable()
-        }
-
-        hero.addView(addHero)
-
-        root.addView(
-            hero,
-            LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = dp(18)
+            actionButton("OPEN LIBRARY") {
+                showScreen("LIBRARY")
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply {
+                topMargin = dp(18)
             }
         )
 
-        // LIBRARY TITLE
+        content.addView(hero)
 
-        val section = LinearLayout(this).apply {
+        val addPanel = panelCard()
+
+        addPanel.addView(
+            makeLabel(
+                "ADD A GAME",
+                17f,
+                white,
+                true
+            )
+        )
+
+        addPanel.addView(
+            makeLabel(
+                "Select a Windows .exe file from your phone storage.",
+                13f,
+                muted
+            ).apply {
+                setPadding(0, dp(8), 0, dp(14))
+            }
+        )
+
+        addPanel.addView(
+            actionButton("+  ADD GAME") {
+                openGamePicker()
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            )
+        )
+
+        content.addView(
+            addPanel,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(14)
+            }
+        )
+
+        if (games.isNotEmpty()) {
+            addLabel("RECENTLY ADDED", 12f, muted, true, 0, 10)
+
+            games.take(3).forEach { game ->
+                addGameCard(game)
+            }
+        }
+    }
+
+    private fun showLibrary() {
+        addLabel("YOUR COLLECTION", 11f, accent, true, 0, 6)
+
+        addLabel(
+            "Game Library",
+            29f,
+            white,
+            true,
+            0,
+            5
+        )
+
+        addLabel(
+            "${games.size} games in your collection",
+            13f,
+            muted,
+            false,
+            0,
+            18
+        )
+
+        content.addView(
+            actionButton("+  ADD NEW GAME") {
+                openGamePicker()
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply {
+                bottomMargin = dp(16)
+            }
+        )
+
+        if (games.isEmpty()) {
+            val empty = panelCard()
+
+            val icon = makeLabel(
+                "＋",
+                45f,
+                accent,
+                true
+            )
+
+            icon.gravity = Gravity.CENTER
+
+            empty.addView(
+                icon,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(65)
+                )
+            )
+
+            val title = makeLabel(
+                "Your library is empty",
+                19f,
+                white,
+                true
+            )
+
+            title.gravity = Gravity.CENTER
+            empty.addView(title)
+
+            val description = makeLabel(
+                "Add your first Windows game to see it here.",
+                13f,
+                muted
+            )
+
+            description.gravity = Gravity.CENTER
+
+            empty.addView(
+                description,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(8)
+                }
+            )
+
+            empty.addView(
+                actionButton("SELECT GAME FILE") {
+                    openGamePicker()
+                },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(48)
+                ).apply {
+                    topMargin = dp(20)
+                }
+            )
+
+            content.addView(empty)
+        } else {
+            games.toList().forEach { game ->
+                addGameCard(game)
+            }
+        }
+    }
+
+    private fun showSettings() {
+        addLabel("CONFIGURATION", 11f, accent, true, 0, 6)
+
+        addLabel(
+            "Settings",
+            29f,
+            white,
+            true,
+            0,
+            18
+        )
+
+        val device = panelCard()
+
+        device.addView(
+            makeLabel(
+                "DEVICE",
+                11f,
+                accent,
+                true
+            )
+        )
+
+        device.addView(
+            makeLabel(
+                "Android ARM64",
+                19f,
+                white,
+                true
+            ).apply {
+                setPadding(0, dp(8), 0, dp(5))
+            }
+        )
+
+        device.addView(
+            makeLabel(
+                "PocketLinux interface version 0.3.0",
+                13f,
+                muted
+            )
+        )
+
+        content.addView(device)
+
+        val runtime = panelCard()
+
+        runtime.addView(
+            makeLabel(
+                "WINDOWS COMPATIBILITY",
+                11f,
+                accent,
+                true
+            )
+        )
+
+        runtime.addView(
+            makeLabel(
+                "Runtime not integrated",
+                18f,
+                white,
+                true
+            ).apply {
+                setPadding(0, dp(8), 0, dp(5))
+            }
+        )
+
+        runtime.addView(
+            makeLabel(
+                "This version manages your game library. It does not yet execute Windows .exe files. Wine, Box64/FEX and graphics integration are still pending.",
+                13f,
+                muted
+            )
+        )
+
+        content.addView(
+            runtime,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(12)
+            }
+        )
+
+        val storage = panelCard()
+
+        storage.addView(
+            makeLabel(
+                "LIBRARY DATA",
+                11f,
+                accent,
+                true
+            )
+        )
+
+        storage.addView(
+            makeLabel(
+                "${games.size} saved game entries",
+                16f,
+                white,
+                true
+            ).apply {
+                setPadding(0, dp(8), 0, dp(12))
+            }
+        )
+
+        storage.addView(
+            actionButton(
+                "CLEAR GAME LIBRARY",
+                Color.rgb(170, 55, 65)
+            ) {
+                confirmClearLibrary()
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            )
+        )
+
+        content.addView(
+            storage,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(12)
+            }
+        )
+    }
+
+    private fun addGameCard(game: Game) {
+        val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(12), dp(12))
+            background = rounded(panel, 13)
+            isClickable = true
+            isFocusable = true
         }
 
-        section.addView(
-            text("YOUR LIBRARY", 17f, white, true),
-            LinearLayout.LayoutParams(0, -2, 1f)
-        )
-
-        countLabel = text("0 GAMES", 11f, muted, true)
-
-        section.addView(countLabel)
-        root.addView(section)
-
-        // EMPTY STATE
-
-        emptyState = text(
-            "YOUR LIBRARY IS WAITING\n\n" +
-            "Add a .exe file to create your first game tile.\n\n" +
-            "Your game remains in its original location.",
-            14f,
-            muted,
-            false
-        ).apply {
+        val icon = TextView(this).apply {
+            text = game.name.take(1).uppercase()
+            textSize = 25f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(
-                dp(24),
-                dp(32),
-                dp(24),
-                dp(32)
-            )
-            background = rounded(panel, 18)
+            background = rounded(accent, 12)
         }
 
-        // GAME GRID
+        card.addView(
+            icon,
+            LinearLayout.LayoutParams(dp(54), dp(54))
+        )
 
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            overScrollMode = View.OVER_SCROLL_NEVER
-        }
-
-        val content = LinearLayout(this).apply {
+        val details = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(14), 0, dp(12))
+            setPadding(dp(13), 0, dp(5), 0)
         }
 
-        library = GridLayout(this).apply {
-            columnCount = 2
-            useDefaultMargins = false
-            alignmentMode = GridLayout.ALIGN_BOUNDS
-        }
-
-        content.addView(
-            emptyState,
-            LinearLayout.LayoutParams(-1, -2)
+        details.addView(
+            makeLabel(
+                game.name,
+                16f,
+                white,
+                true
+            )
         )
 
-        content.addView(
-            library,
-            LinearLayout.LayoutParams(-1, -2)
-        )
-
-        scroll.addView(content)
-
-        root.addView(
-            scroll,
-            LinearLayout.LayoutParams(-1, 0, 1f)
-        )
-
-        // FOOTER
-
-        root.addView(
-            text(
-                "LIBRARY MODE  •  WINDOWS RUNTIME NOT INSTALLED",
+        details.addView(
+            makeLabel(
+                "WINDOWS EXECUTABLE",
                 10f,
                 muted,
                 true
             ).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(10), 0, 0)
+                setPadding(0, dp(5), 0, 0)
             }
         )
 
-        setContentView(root)
-
-        refreshLibrary()
-    }
-
-    private fun refreshLibrary() {
-
-        if (!::library.isInitialized) return
-
-        library.removeAllViews()
-
-        countLabel.text = "${games.size} GAMES"
-
-        emptyState.visibility =
-            if (games.isEmpty()) View.VISIBLE else View.GONE
-
-        library.visibility =
-            if (games.isEmpty()) View.GONE else View.VISIBLE
-
-        val colors = listOf(
-            Color.rgb(34, 74, 87),
-            Color.rgb(60, 48, 91),
-            Color.rgb(40, 78, 59),
-            Color.rgb(85, 54, 44)
+        card.addView(
+            details,
+            LinearLayout.LayoutParams(0, -2, 1f)
         )
 
-        games.toList().forEachIndexed { index, entry ->
-
-            val key = entry.first
-            val name = entry.second
-
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = rounded(panel, 16)
-                setPadding(
-                    dp(12),
-                    dp(12),
-                    dp(12),
-                    dp(12)
-                )
-                isFocusable = true
-                isClickable = true
-
-                setOnClickListener {
-                    showGameDetails(key, name)
-                }
-            }
-
-            val artwork = FrameLayout(this).apply {
-                background = rounded(
-                    colors[index % colors.size],
-                    12
-                )
-            }
-
-            val artTitle = text(
-                name.take(2).uppercase(),
-                30f,
-                white,
-                true
-            ).apply {
-                gravity = Gravity.CENTER
-            }
-
-            artwork.addView(
-                artTitle,
-                FrameLayout.LayoutParams(-1, -1)
-            )
-
-            card.addView(
-                artwork,
-                LinearLayout.LayoutParams(-1, dp(104))
-            )
-
-            card.addView(
-                text(name, 15f, white, true).apply {
-                    maxLines = 1
-                    ellipsize =
-                        android.text.TextUtils.TruncateAt.END
-                    setPadding(2, dp(10), 2, dp(3))
-                }
-            )
-
-            card.addView(
-                text(
-                    "WINDOWS EXECUTABLE",
-                    9f,
-                    muted,
-                    true
-                )
-            )
-
-            val details = actionButton(
-                "VIEW DETAILS",
-                Color.rgb(48, 59, 76)
-            )
-
-            details.setOnClickListener {
-                showGameDetails(key, name)
-            }
-
-            card.addView(
-                details,
-                LinearLayout.LayoutParams(-1, dp(38)).apply {
-                    topMargin = dp(10)
-                }
-            )
-
-            val params = GridLayout.LayoutParams().apply {
-                width = 0
-                height = -2
-                columnSpec = GridLayout.spec(
-                    GridLayout.UNDEFINED,
-                    1f
-                )
-                setMargins(
-                    dp(5),
-                    dp(5),
-                    dp(5),
-                    dp(5)
-                )
-            }
-
-            library.addView(card, params)
+        val menu = TextView(this).apply {
+            text = "⋮"
+            textSize = 27f
+            setTextColor(white)
+            gravity = Gravity.CENTER
+            background = rounded(panelLight, 10)
         }
+
+        card.addView(
+            menu,
+            LinearLayout.LayoutParams(dp(42), dp(45))
+        )
+
+        card.setOnClickListener {
+            showGameDetails(game)
+        }
+
+        menu.setOnClickListener {
+            showGameDetails(game)
+        }
+
+        content.addView(
+            card,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        )
     }
 
-    private fun showGameDetails(
-        key: String,
-        name: String
-    ) {
-
-        val message =
-            "Game: $name\n\n" +
-            "Document reference:\n$key\n\n" +
-            "The game is registered in your library.\n\n" +
-            "The Windows compatibility runtime is not yet integrated."
-
+    private fun showGameDetails(game: Game) {
         AlertDialog.Builder(this)
-            .setTitle(name)
-            .setMessage(message)
+            .setTitle(game.name)
+            .setMessage(
+                "Game file saved in your PocketLinux library.\n\n" +
+                "The Windows execution runtime is not integrated yet. " +
+                "This entry cannot launch the game in this version."
+            )
             .setPositiveButton("OK", null)
             .setNeutralButton("REMOVE") { _, _ ->
-                removeGame(key)
-            }
-            .setNegativeButton("ADD ANOTHER") { _, _ ->
-                chooseExecutable()
+                games.removeAll { it.uri == game.uri }
+                saveGames()
+                showScreen(currentScreen)
+                toast("Game removed")
             }
             .show()
     }
 
-    private fun removeGame(key: String) {
-
-        games.remove(key)
-
-        prefs.edit()
-            .remove(key)
-            .apply()
-
-        refreshLibrary()
-
-        Toast.makeText(
-            this,
-            "Removed from library",
-            Toast.LENGTH_SHORT
-        ).show()
-    }
-
-    private fun chooseExecutable() {
-
-        val intent = Intent(
-            Intent.ACTION_OPEN_DOCUMENT
-        ).apply {
-
-            addCategory(Intent.CATEGORY_OPENABLE)
-
-            type = "*/*"
-
-            addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-            )
-        }
-
+    private fun openGamePicker() {
         try {
-            startActivityForResult(
-                intent,
-                pickExeRequest
-            )
-        } catch (_: Exception) {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }
 
-            Toast.makeText(
-                this,
-                "Unable to open Android file picker",
-                Toast.LENGTH_LONG
-            ).show()
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, 1001)
+
+        } catch (e: Exception) {
+            toast("Unable to open file picker")
         }
     }
 
-    @Deprecated("Legacy Android result API")
+    @Deprecated("Uses the Android document picker result")
     override fun onActivityResult(
         requestCode: Int,
         resultCode: Int,
         data: Intent?
     ) {
+        super.onActivityResult(requestCode, resultCode, data)
 
-        super.onActivityResult(
-            requestCode,
-            resultCode,
-            data
-        )
-
-        if (
-            requestCode != pickExeRequest ||
-            resultCode != RESULT_OK
-        ) return
+        if (requestCode != 1001 || resultCode != RESULT_OK) return
 
         val uri = data?.data ?: return
 
-        val fileName =
-            queryDisplayName(uri)
-                ?: uri.lastPathSegment
-                ?: "Windows game.exe"
+        val name = getFileName(uri)
 
-        if (!fileName.endsWith(".exe", true)) {
-
-            Toast.makeText(
-                this,
-                "Choose a .exe file",
-                Toast.LENGTH_LONG
-            ).show()
-
+        if (!name.lowercase().endsWith(".exe")) {
+            toast("Please select a Windows .exe file")
             return
         }
 
         try {
-
             val flags = data.flags and
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
 
-            contentResolver.takePersistableUriPermission(
-                uri,
-                flags
-            )
-
+            contentResolver.takePersistableUriPermission(uri, flags)
         } catch (_: Exception) {
-            // Provider may not support persistent permissions.
+            // Some document providers do not support persistent grants.
         }
 
-        val key = uri.toString()
+        if (games.any { it.uri == uri.toString() }) {
+            toast("This game is already in your library")
+            showScreen("LIBRARY")
+            return
+        }
 
-        val gameName = fileName
-            .substringBeforeLast(".")
+        games.add(
+            Game(
+                name = name.substringBeforeLast("."),
+                uri = uri.toString()
+            )
+        )
 
-        games[key] = gameName
-
-        prefs.edit()
-            .putString(key, gameName)
-            .apply()
-
-        refreshLibrary()
-
-        Toast.makeText(
-            this,
-            "Added: $gameName",
-            Toast.LENGTH_LONG
-        ).show()
+        saveGames()
+        showScreen("LIBRARY")
+        toast("Game added to library")
     }
 
-    private fun queryDisplayName(uri: Uri): String? {
+    private fun getFileName(uri: Uri): String {
+        var result = "Unknown.exe"
 
-        return try {
-
+        try {
             contentResolver.query(
                 uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
                 null,
                 null,
                 null
             )?.use { cursor ->
-
                 if (cursor.moveToFirst()) {
-                    cursor.getString(0)
-                } else {
-                    null
+                    val index = cursor.getColumnIndex(
+                        android.provider.OpenableColumns.DISPLAY_NAME
+                    )
+
+                    if (index >= 0) {
+                        result = cursor.getString(index) ?: result
+                    }
                 }
             }
-
         } catch (_: Exception) {
-            null
+        }
+
+        return result
+    }
+
+    private fun loadGames() {
+        games.clear()
+
+        try {
+            val array = JSONArray(
+                prefs.getString("games", "[]") ?: "[]"
+            )
+
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+
+                games.add(
+                    Game(
+                        name = item.getString("name"),
+                        uri = item.getString("uri")
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            games.clear()
         }
     }
 
-    private fun navItem(
-        label: String,
-        selected: Boolean
-    ): TextView {
+    private fun saveGames() {
+        val array = JSONArray()
 
-        return text(
-            label,
-            12f,
-            if (selected) accent else muted,
-            true
-        ).apply {
-            setPadding(0, 0, dp(24), 0)
+        games.forEach { game ->
+            array.put(
+                JSONObject().apply {
+                    put("name", game.name)
+                    put("uri", game.uri)
+                }
+            )
         }
+
+        prefs.edit()
+            .putString("games", array.toString())
+            .apply()
     }
 
-    private fun chip(
-        label: String,
-        color: Int
-    ): TextView {
+    private fun confirmClearLibrary() {
+        AlertDialog.Builder(this)
+            .setTitle("Clear library?")
+            .setMessage(
+                "This removes all saved game entries from PocketLinux. It does not delete your original game files."
+            )
+            .setNegativeButton("CANCEL", null)
+            .setPositiveButton("CLEAR") { _, _ ->
+                games.clear()
+                saveGames()
+                showScreen("SETTINGS")
+                toast("Library cleared")
+            }
+            .show()
+    }
 
-        return text(
-            label,
-            10f,
-            color,
-            true
-        ).apply {
-            background = rounded(
-                Color.rgb(29, 43, 40),
-                30
-            )
-            setPadding(
-                dp(12),
-                dp(8),
-                dp(12),
-                dp(8)
-            )
+    private fun panelCard(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = rounded(panel, 15)
         }
     }
 
     private fun actionButton(
         label: String,
-        color: Int
+        color: Int = accent,
+        action: () -> Unit
     ): Button {
-
         return Button(this).apply {
-
             text = label
-            textSize = 11f
-            isAllCaps = false
-
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-
-            setTextColor(
-                if (color == accent) Color.BLACK else white
-            )
-
-            background = rounded(color, 10)
-
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = rounded(color, 11)
             stateListAnimator = null
-
-            minHeight = dp(38)
-            minimumHeight = dp(38)
-
-            setPadding(
-                dp(14),
-                0,
-                dp(14),
-                0
-            )
+            setOnClickListener { action() }
         }
     }
 
-    private fun text(
+    private fun makeLabel(
         value: String,
         size: Float,
         color: Int,
-        bold: Boolean
+        bold: Boolean = false
     ): TextView {
-
         return TextView(this).apply {
-
             text = value
             textSize = size
             setTextColor(color)
-
             if (bold) {
-                typeface = Typeface.create(
-                    "sans-serif",
-                    Typeface.BOLD
-                )
+                typeface = Typeface.DEFAULT_BOLD
             }
         }
+    }
+
+    private fun addLabel(
+        value: String,
+        size: Float,
+        color: Int,
+        bold: Boolean = false,
+        top: Int = 0,
+        bottom: Int = 0
+    ) {
+        val label = makeLabel(value, size, color, bold)
+
+        content.addView(
+            label,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(top)
+                bottomMargin = dp(bottom)
+            }
+        )
     }
 
     private fun rounded(
         color: Int,
         radius: Int
     ): GradientDrawable {
-
         return GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radius).toFloat()
@@ -687,21 +922,14 @@ class MainActivity : Activity() {
     }
 
     private fun dp(value: Int): Int {
-        return (
-            value * resources.displayMetrics.density
-        ).toInt()
+        return (value * resources.displayMetrics.density).toInt()
     }
 
-    override fun onKeyDown(
-        keyCode: Int,
-        event: KeyEvent?
-    ): Boolean {
-
-        if (keyCode == KeyEvent.KEYCODE_BUTTON_START) {
-            chooseExecutable()
-            return true
-        }
-
-        return super.onKeyDown(keyCode, event)
+    private fun toast(message: String) {
+        Toast.makeText(
+            this,
+            message,
+            Toast.LENGTH_SHORT
+        ).show()
     }
 }
