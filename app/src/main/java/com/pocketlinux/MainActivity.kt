@@ -19,6 +19,7 @@ import android.widget.Toast
 import androidx.documentfile.provider.DocumentFile
 
 import java.io.File
+import java.io.InputStream
 
 class MainActivity : Activity() {
 
@@ -42,6 +43,10 @@ class MainActivity : Activity() {
 
     private var vulkanLibraryLoaded = false
 
+    private var box64Installed = false
+    private var box64Path: File? = null
+    private var box64Error: String? = null
+
     private external fun nativeVulkanInfo(): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,6 +64,8 @@ class MainActivity : Activity() {
         } catch (e: Throwable) {
             false
         }
+
+        installBox64()
 
         buildInterface()
         refreshDiagnostics()
@@ -117,14 +124,14 @@ class MainActivity : Activity() {
         )
 
         header.addView(
-            label("RUNTIME LAB 0.4.0", 11f, MUTED, true)
+            label("RUNTIME LAB 0.5.0", 11f, MUTED, true)
         )
 
         root.addView(header)
 
         root.addView(
             label(
-                "ANDROID ARM64 ENVIRONMENT",
+                "ANDROID ARM64 GAMING ENVIRONMENT",
                 10f,
                 MUTED,
                 true
@@ -139,10 +146,7 @@ class MainActivity : Activity() {
 
         root.addView(
             separator,
-            LinearLayout.LayoutParams(
-                -1,
-                dp(1)
-            )
+            LinearLayout.LayoutParams(-1, dp(1))
         )
 
         val scroll = ScrollView(this).apply {
@@ -254,22 +258,69 @@ class MainActivity : Activity() {
                 "Vulkan query failed: ${e.message}"
             }
 
+            val vulkanColor = when {
+                result.contains("Physical devices: 0") -> YELLOW
+                result.contains("Vulkan instance: OK") -> GREEN
+                else -> RED
+            }
+
             vulkanCard.addView(
                 label(
                     result,
                     12f,
-                    if (result.contains("Physical devices: 0")) {
-                        YELLOW
-                    } else if (result.contains("Vulkan instance: OK")) {
-                        GREEN
-                    } else {
-                        RED
-                    }
+                    vulkanColor
                 ).withTop(10)
             )
         }
 
         content.addView(vulkanCard)
+
+        addSection("BOX64 LINUX ARM64")
+
+        val runtimeCard = card()
+
+        runtimeCard.addView(
+            label(
+                "Box64 compatibility component",
+                17f,
+                WHITE,
+                true
+            )
+        )
+
+        runtimeCard.addView(
+            label(
+                if (box64Installed) {
+                    "Box64 was extracted and ELF validation passed."
+                } else {
+                    "Box64 installation failed: ${
+                        box64Error ?: "Unknown error"
+                    }"
+                },
+                13f,
+                if (box64Installed) GREEN else RED
+            ).withTop(8)
+        )
+
+        if (box64Installed && box64Path != null) {
+            runtimeCard.addView(
+                label(
+                    "Installed path:\n${box64Path!!.absolutePath}",
+                    11f,
+                    MUTED
+                ).withTop(8)
+            )
+        }
+
+        runtimeCard.addView(
+            label(
+                "Box64 is a Linux executable. It requires a compatible Linux ARM64 userspace and glibc before it can run.",
+                12f,
+                MUTED
+            ).withTop(10)
+        )
+
+        content.addView(runtimeCard)
 
         addSection("STORAGE ACCESS")
 
@@ -341,43 +392,186 @@ class MainActivity : Activity() {
 
         content.addView(privateCard)
 
-        addSection("RUNTIME STATUS")
+        addSection("INTEGRATION STATUS")
 
-        val runtimeCard = card()
+        val integrationCard = card()
 
-        runtimeCard.addView(
+        integrationCard.addView(
             label(
-                "Compatibility runtime not installed",
+                "Next runtime components",
                 17f,
-                YELLOW,
+                WHITE,
                 true
             )
         )
 
-        runtimeCard.addView(
+        integrationCard.addView(
             label(
-                "Steam ARM64, Linux userspace, FEX, Box64, Wine/Proton, DXVK and VKD3D-Proton are not installed by this build.",
+                "Linux ARM64 userspace: not integrated\n" +
+                "glibc: not integrated\n" +
+                "Wine: not integrated\n" +
+                "Proton: not integrated\n" +
+                "DXVK: not integrated\n" +
+                "VKD3D-Proton: not integrated\n" +
+                "Steam: not integrated",
                 13f,
                 MUTED
-            ).withTop(8)
+            ).withTop(10)
         )
 
-        runtimeCard.addView(
+        integrationCard.addView(
             label(
-                "No QEMU. No game duplication. No fake launcher.",
+                "No QEMU. No manual Box64 selection. No game duplication by the storage diagnostic.",
                 12f,
                 GREEN,
                 true
             ).withTop(10)
         )
 
-        content.addView(runtimeCard)
+        content.addView(integrationCard)
 
         content.addView(
             actionButton("REFRESH DIAGNOSTICS") {
+                installBox64()
                 refreshDiagnostics()
             }.withTop(15)
         )
+    }
+
+    /**
+     * Extracts Box64 from:
+     * app/src/main/assets/runtime/box64
+     *
+     * The APK must contain a Linux AArch64 ELF executable.
+     */
+    private fun installBox64() {
+        box64Installed = false
+        box64Path = null
+        box64Error = null
+
+        val runtimeDir = File(filesDir, "runtime")
+        val temporary = File(runtimeDir, "box64.tmp")
+        val destination = File(runtimeDir, "box64")
+
+        try {
+            if (!runtimeDir.exists() && !runtimeDir.mkdirs()) {
+                throw IllegalStateException(
+                    "Cannot create runtime directory"
+                )
+            }
+
+            // Copy the executable embedded in the APK.
+            assets.open("runtime/box64").use { input ->
+                temporary.outputStream().use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            }
+
+            // Validate the Linux ELF header.
+            if (!isLinuxAarch64Elf(temporary)) {
+                throw IllegalStateException(
+                    "Invalid Box64 executable. Expected Linux ELF AArch64."
+                )
+            }
+
+            if (destination.exists() && !destination.delete()) {
+                throw IllegalStateException(
+                    "Cannot replace previous Box64 executable"
+                )
+            }
+
+            if (!temporary.renameTo(destination)) {
+                throw IllegalStateException(
+                    "Cannot move Box64 into runtime directory"
+                )
+            }
+
+            if (!destination.setExecutable(true, true)) {
+                throw IllegalStateException(
+                    "Cannot set executable permission"
+                )
+            }
+
+            box64Path = destination
+            box64Installed = true
+
+        } catch (e: Exception) {
+            temporary.delete()
+            destination.delete()
+
+            box64Installed = false
+            box64Path = null
+            box64Error = e.message ?: e.javaClass.simpleName
+        }
+    }
+
+    /**
+     * Checks:
+     * ELF magic: 7F 45 4C 46
+     * ELF class: 64-bit
+     * Endianness: little-endian
+     * Machine: EM_AARCH64 (183)
+     */
+    private fun isLinuxAarch64Elf(file: File): Boolean {
+        if (!file.isFile || file.length() < 20L) {
+            return false
+        }
+
+        val header = ByteArray(20)
+
+        val bytesRead = file.inputStream().use { input ->
+            readFully(input, header)
+        }
+
+        if (bytesRead != header.size) {
+            return false
+        }
+
+        val magicValid =
+            header[0] == 0x7f.toByte() &&
+            header[1] == 'E'.code.toByte() &&
+            header[2] == 'L'.code.toByte() &&
+            header[3] == 'F'.code.toByte()
+
+        val is64Bit = header[4] == 2.toByte()
+        val isLittleEndian = header[5] == 1.toByte()
+
+        val machine =
+            (header[18].toInt() and 0xff) or
+            ((header[19].toInt() and 0xff) shl 8)
+
+        return magicValid &&
+            is64Bit &&
+            isLittleEndian &&
+            machine == 183
+    }
+
+    private fun readFully(
+        input: InputStream,
+        buffer: ByteArray
+    ): Int {
+        var total = 0
+
+        while (total < buffer.size) {
+            val count = input.read(
+                buffer,
+                total,
+                buffer.size - total
+            )
+
+            if (count < 0) {
+                break
+            }
+
+            if (count == 0) {
+                continue
+            }
+
+            total += count
+        }
+
+        return total
     }
 
     private fun openStoragePicker() {
@@ -442,7 +636,9 @@ class MainActivity : Activity() {
             refreshDiagnostics()
 
         } catch (e: Exception) {
-            toast("Could not persist folder permission: ${e.message}")
+            toast(
+                "Could not persist folder permission: ${e.message}"
+            )
         }
     }
 
@@ -473,7 +669,10 @@ class MainActivity : Activity() {
                 uri
             )
 
-            if (folder == null || !folder.isDirectory || !folder.canWrite()) {
+            if (folder == null ||
+                !folder.isDirectory ||
+                !folder.canWrite()
+            ) {
                 toast("Folder is not writable.")
                 return
             }
@@ -526,7 +725,9 @@ class MainActivity : Activity() {
                 "pocketlinux-private-probe.tmp"
             )
 
-            probe.writeText("PocketLinux private storage test")
+            probe.writeText(
+                "PocketLinux private storage test"
+            )
 
             val readable = probe.readText().isNotEmpty()
             val deleted = probe.delete()
@@ -595,7 +796,9 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             setBackgroundColor(ACCENT)
             stateListAnimator = null
-            setOnClickListener { action() }
+            setOnClickListener {
+                action()
+            }
         }
     }
 
@@ -607,6 +810,7 @@ class MainActivity : Activity() {
 
         params.topMargin = dp(value)
         layoutParams = params
+
         return this
     }
 
@@ -616,6 +820,7 @@ class MainActivity : Activity() {
 
         params.bottomMargin = dp(value)
         layoutParams = params
+
         return this
     }
 
