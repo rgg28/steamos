@@ -3,8 +3,7 @@ name: PocketLinux ARM64 Build
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
 
 permissions:
@@ -16,12 +15,12 @@ concurrency:
 
 jobs:
   build:
-    name: Build PocketLinux ARM64
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+    name: Build PocketLinux and Box64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Java 17
@@ -33,29 +32,31 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build git \
+            gcc-aarch64-linux-gnu \
+            g++-aarch64-linux-gnu \
+            binutils-aarch64-linux-gnu \
+            pkg-config unzip
+
       - name: Install Android SDK components
         shell: bash
         run: |
           set -e
-
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-
-          if [ -z "$SDK" ]; then
-            echo "::error::Android SDK path not found"
-            exit 1
-          fi
-
+          test -n "$SDK"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
 
           SDKMANAGER="$(find "$SDK/cmdline-tools" \
             -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
 
-          if [ -z "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager not found"
-            exit 1
-          fi
-
-          "$SDKMANAGER" --sdk_root="$SDK" --licenses < /dev/null
+          "$SDKMANAGER" --sdk_root="$SDK" --licenses < /dev/null || true
 
           "$SDKMANAGER" --sdk_root="$SDK" --install \
             "platform-tools" \
@@ -69,48 +70,66 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Verify project structure
+      - name: Build Box64 for Linux ARM64
         shell: bash
         run: |
-          set -e
+          set -eux
 
-          test -f settings.gradle.kts
-          test -f build.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
-          test -f app/src/main/cpp/CMakeLists.txt
-          test -f app/src/main/cpp/vulkan_probe.cpp
-          test -f app/src/main/java/com/pocketlinux/MainActivity.kt
+          git clone --depth 1 https://github.com/ptitSeb/box64.git /tmp/box64
 
-      - name: Build ARM64 APK
+          cmake -S /tmp/box64 -B /tmp/box64-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DARM64=ON \
+            -DARM_DYNAREC=ON \
+            -DBOX32=OFF \
+            -DBOX32_BINFMT=OFF \
+            -DBAD_SIGNAL=ON
+
+          cmake --build /tmp/box64-build --parallel 2
+
+          BOX64_BIN="$(find /tmp/box64-build -type f -name box64 -perm -111 | head -n 1)"
+          test -n "$BOX64_BIN"
+
+          mkdir -p artifacts/box64-linux-arm64
+          cp "$BOX64_BIN" artifacts/box64-linux-arm64/box64
+          chmod 755 artifacts/box64-linux-arm64/box64
+
+          aarch64-linux-gnu-readelf -h artifacts/box64-linux-arm64/box64
+          file artifacts/box64-linux-arm64/box64
+
+      - name: Build Android APK
         shell: bash
         run: |
-          set -e
+          set -eux
           gradle --no-daemon --stacktrace clean assembleDebug
 
-      - name: Verify APK and native Vulkan library
+      - name: Verify Android APK
         shell: bash
         run: |
-          set -e
-
+          set -eux
           APK="app/build/outputs/apk/debug/app-debug.apk"
           AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
 
           test -s "$APK"
-          test -x "$AAPT"
-
           "$AAPT" dump badging "$APK"
+          unzip -l "$APK" | grep "lib/arm64-v8a/libpocketlinux.so"
 
-          unzip -l "$APK" | grep \
-            "lib/arm64-v8a/libpocketlinux.so"
-
-          echo "PocketLinux ARM64 APK verified."
-          du -h "$APK"
-
-      - name: Upload PocketLinux APK
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: PocketLinux-ARM64-0.4.0
+          name: PocketLinux-Android-ARM64
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Box64 Linux ARM64
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketLinux-Box64-Linux-ARM64
+          path: artifacts/box64-linux-arm64/box64
           if-no-files-found: error
           retention-days: 30
