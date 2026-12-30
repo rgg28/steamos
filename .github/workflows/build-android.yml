@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build PocketLinux and Box64
+    name: Build PocketLinux with Box64
     runs-on: ubuntu-24.04
     timeout-minutes: 60
 
@@ -32,7 +32,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install build dependencies
+      - name: Install dependencies
         shell: bash
         run: |
           set -eux
@@ -42,7 +42,7 @@ jobs:
             gcc-aarch64-linux-gnu \
             g++-aarch64-linux-gnu \
             binutils-aarch64-linux-gnu \
-            pkg-config unzip
+            pkg-config unzip file
 
       - name: Install Android SDK components
         shell: bash
@@ -91,45 +91,66 @@ jobs:
 
           cmake --build /tmp/box64-build --parallel 2
 
-          BOX64_BIN="$(find /tmp/box64-build -type f -name box64 -perm -111 | head -n 1)"
+          BOX64_BIN="$(find /tmp/box64-build \
+            -type f -name box64 -perm -111 | head -n 1)"
+
           test -n "$BOX64_BIN"
+          file "$BOX64_BIN"
 
-          mkdir -p artifacts/box64-linux-arm64
-          cp "$BOX64_BIN" artifacts/box64-linux-arm64/box64
-          chmod 755 artifacts/box64-linux-arm64/box64
+          MACHINE="$(aarch64-linux-gnu-readelf -h "$BOX64_BIN" \
+            | grep 'Machine:' || true)"
 
-          aarch64-linux-gnu-readelf -h artifacts/box64-linux-arm64/box64
-          file artifacts/box64-linux-arm64/box64
+          echo "$MACHINE"
+          echo "$MACHINE" | grep -qi 'AArch64'
 
-      - name: Build Android APK
+          # Empaquetar Box64 dentro del APK.
+          mkdir -p app/src/main/assets/runtime
+          install -m 755 "$BOX64_BIN" \
+            app/src/main/assets/runtime/box64
+
+      - name: Verify project
+        shell: bash
+        run: |
+          set -eux
+          test -f settings.gradle.kts
+          test -f build.gradle.kts
+          test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
+          test -f app/src/main/cpp/CMakeLists.txt
+          test -f app/src/main/cpp/vulkan_probe.cpp
+          test -f app/src/main/java/com/pocketlinux/MainActivity.kt
+          test -s app/src/main/assets/runtime/box64
+
+      - name: Build single APK
         shell: bash
         run: |
           set -eux
           gradle --no-daemon --stacktrace clean assembleDebug
 
-      - name: Verify Android APK
+      - name: Verify APK contents
         shell: bash
         run: |
           set -eux
+
           APK="app/build/outputs/apk/debug/app-debug.apk"
           AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
 
           test -s "$APK"
           "$AAPT" dump badging "$APK"
-          unzip -l "$APK" | grep "lib/arm64-v8a/libpocketlinux.so"
 
-      - name: Upload Android APK
+          unzip -l "$APK" | grep \
+            "assets/runtime/box64"
+
+          unzip -l "$APK" | grep \
+            "lib/arm64-v8a/libpocketlinux.so"
+
+          echo "Single APK with embedded Box64 verified."
+          du -h "$APK"
+
+      - name: Upload single PocketLinux APK
         uses: actions/upload-artifact@v4
         with:
-          name: PocketLinux-Android-ARM64
+          name: PocketLinux-ARM64
           path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Box64 Linux ARM64
-        uses: actions/upload-artifact@v4
-        with:
-          name: PocketLinux-Box64-Linux-ARM64
-          path: artifacts/box64-linux-arm64/box64
           if-no-files-found: error
           retention-days: 30
