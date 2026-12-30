@@ -1,3 +1,4 @@
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -11,11 +12,22 @@ android {
         applicationId = "com.pocketlinux"
         minSdk = 29
         targetSdk = 32
-        versionCode = 5
-        versionName = "0.5.0"
+
+        versionCode = 6
+        versionName = "0.6.0"
 
         ndk {
             abiFilters += "arm64-v8a"
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf(
+                    "-std=c++20",
+                    "-fexceptions",
+                    "-frtti"
+                )
+            }
         }
     }
 
@@ -38,9 +50,26 @@ android {
         jvmTarget = "17"
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true
+        }
+
+        resources {
+            excludes += setOf(
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt"
+            )
         }
     }
 }
