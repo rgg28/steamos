@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build PocketLinux APK
+    name: Build PocketLinux ARM64
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -30,8 +30,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Configura el SDK sin pasar una lista de paquetes
-      # que la acción pueda interpretar como un único argumento.
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
@@ -48,7 +46,6 @@ jobs:
           fi
 
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "Android SDK: $SDK"
 
           SDKMANAGER="$(find "$SDK/cmdline-tools" \
             -type f -name sdkmanager | sort -V | tail -n 1)"
@@ -58,18 +55,14 @@ jobs:
             exit 1
           fi
 
-          echo "Using: $SDKMANAGER"
-
           "$SDKMANAGER" --sdk_root="$SDK" --licenses < /dev/null
 
           "$SDKMANAGER" --sdk_root="$SDK" --install \
-            "platform-tools"
-
-          "$SDKMANAGER" --sdk_root="$SDK" --install \
-            "platforms;android-35"
-
-          "$SDKMANAGER" --sdk_root="$SDK" --install \
-            "build-tools;35.0.0"
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -80,16 +73,22 @@ jobs:
         shell: bash
         run: |
           set -e
+
           test -f settings.gradle.kts
           test -f build.gradle.kts
           test -f app/build.gradle.kts
           test -f app/src/main/AndroidManifest.xml
+          test -f app/src/main/cpp/CMakeLists.txt
+          test -f app/src/main/cpp/vulkan_probe.cpp
+          test -f app/src/main/java/com/pocketlinux/MainActivity.kt
 
       - name: Build ARM64 APK
+        shell: bash
         run: |
+          set -e
           gradle --no-daemon --stacktrace clean assembleDebug
 
-      - name: Verify APK
+      - name: Verify APK and native Vulkan library
         shell: bash
         run: |
           set -e
@@ -97,25 +96,21 @@ jobs:
           APK="app/build/outputs/apk/debug/app-debug.apk"
           AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
 
-          if [ ! -s "$APK" ]; then
-            echo "::error::APK was not generated"
-            exit 1
-          fi
-
-          if [ ! -x "$AAPT" ]; then
-            echo "::error::AAPT not found"
-            exit 1
-          fi
+          test -s "$APK"
+          test -x "$AAPT"
 
           "$AAPT" dump badging "$APK"
 
-          echo "APK generated successfully"
+          unzip -l "$APK" | grep \
+            "lib/arm64-v8a/libpocketlinux.so"
+
+          echo "PocketLinux ARM64 APK verified."
           du -h "$APK"
 
       - name: Upload PocketLinux APK
         uses: actions/upload-artifact@v4
         with:
-          name: PocketLinux-ARM64
+          name: PocketLinux-ARM64-0.4.0
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
