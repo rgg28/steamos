@@ -98,7 +98,7 @@ Java_com_pocketlinux_MainActivity_nativeVulkanInfo(
             << vkResultName(result) << "\n";
 
         delete[] devices;
-        vkDestroyInstance(instance);
+        vkDestroyInstance(instance, nullptr);
 
         return env->NewStringUTF(out.str().c_str());
     }
