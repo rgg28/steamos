@@ -11,7 +11,7 @@ android {
     defaultConfig {
         applicationId = "com.pocketlinux"
         minSdk = 29
-        targetSdk = 32
+        targetSdk = 35
 
         versionCode = 6
         versionName = "0.6.0"
