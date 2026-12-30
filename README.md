@@ -1,61 +1,69 @@
+
 # PocketLinux
 
-Independent Android ARM64 gaming runtime project.
+Independent ARM64 gaming runtime for Android.
 
-## Version 0.4.0
+## Build targets
 
-### Current implementation
-
+### Android application
 - Native Android ARM64 application.
-- Native Vulkan physical-device detection.
-- Vulkan loader initialization test.
-- Android device and ABI diagnostics.
-- Shared storage folder selection through SAF.
-- Shared storage read/write/delete test.
-- Private storage read/write/delete test.
-- Native C++ component compiled with Android NDK.
-- GitHub Actions ARM64 APK build.
+- Vulkan hardware detection.
+- Android storage access through SAF.
+- Native C++ JNI layer.
+- GitHub Actions APK build.
 
-### Architecture
+### Linux ARM64 compatibility component
+- Box64 built from the official upstream source.
+- ARM64 dynamic recompiler enabled.
+- Linux ARM64 target.
+- Built separately from the Android APK.
 
-PocketLinux is an independent project.
+## Architecture
 
-It is not a DroidDeck fork.
+PocketLinux is an independent implementation.
 
-It does not use QEMU or qemu-user-static.
+It does not integrate Winlator, DroidDeck or GameNative.
+It does not use QEMU as an execution engine.
 
-### Current runtime status
+Technology components are built independently.
 
-Not yet integrated:
+## Runtime integration status
 
-- Linux ARM64 userspace.
-- Steam ARM64 client.
-- FEX.
-- Box64.
-- Wine.
-- Proton.
-- DXVK.
-- VKD3D-Proton.
-- Gamescope.
-- Android graphics and audio bridge.
+| Component | Status |
+|---|---|
+| Android ARM64 app | Build configured |
+| Vulkan detection | Implemented |
+| Box64 Linux ARM64 | Build configured |
+| Linux ARM64 userspace | Not integrated |
+| glibc runtime | Not integrated |
+| Wine | Not integrated |
+| Proton | Not integrated |
+| DXVK | Not integrated |
+| VKD3D-Proton | Not integrated |
+| Steam client | Not integrated |
+| Android audio bridge | Not integrated |
+| Android input bridge | Not integrated |
 
-### Storage policy
+## Important
 
-PocketLinux does not copy game files during the
+The Box64 artifact is a Linux ARM64 executable.
+It is not an Android executable and cannot be launched
+directly by the current APK.
+
+It requires a compatible Linux ARM64 userspace,
+glibc libraries and filesystem environment.
+
+The Android SAF folder URI is not a POSIX mount.
+Game files are not copied or duplicated by the
 storage diagnostic.
 
-The current SAF test only verifies document-provider
-read/write/delete access.
+## Build
 
-SAF access does not provide a POSIX filesystem mount.
-Linux runtime compatibility must be tested separately.
-
-### Build
-
-GitHub Actions:
+Run the GitHub Actions workflow:
 
 PocketLinux ARM64 Build
 
-Artifact:
+Artifacts:
 
-PocketLinux-ARM64-0.4.0
+- PocketLinux-Android-ARM64
+- PocketLinux-Box64-Linux-ARM64
