@@ -11,80 +11,87 @@ permissions:
   contents: read
 
 concurrency:
-  group: pocketlinux-build-${{ github.ref }}
+  group: pocketlinux-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build Android ARM64 APK
+    name: Compile Android ARM64
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
     steps:
-      - name: Checkout PocketLinux
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure Java 17
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # Utiliza Android SDK disponible en el runner.
-      # No instala el antiguo paquete obsoleto "tools".
-      - name: Locate Android SDK
+      # Configura el SDK y agrega sus herramientas al PATH.
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+
+      - name: Verify Android SDK
         shell: bash
         run: |
-          echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
-          echo "Android SDK: ${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          command -v sdkmanager
-          command -v adb
+          set -euo pipefail
 
-      - name: Install required Android SDK packages
-        shell: bash
-        run: |
-          sdkmanager --install \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
 
-          yes | sdkmanager --licenses || true
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
 
-      - name: Configure Gradle
+          adb version
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" version
+
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-          cache-read-only: false
 
-      - name: Verify project
+      - name: Verify project files
         shell: bash
         run: |
+          set -euo pipefail
+
           test -f settings.gradle.kts
           test -f build.gradle.kts
           test -f app/build.gradle.kts
           test -f app/src/main/AndroidManifest.xml
 
-      - name: Compile PocketLinux
-        run: |
-          gradle --no-daemon --stacktrace clean assembleDebug
-
-      - name: Verify APK
+      - name: Build PocketLinux
         shell: bash
         run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace clean assembleDebug
+
+      - name: Verify ARM64 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
           APK="app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -s "$APK" ]; then
-            echo "::error::APK was not generated"
+            echo "::error::APK not generated"
             exit 1
           fi
 
-          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK"
 
-          "$AAPT" dump badging "$APK"
-          echo "APK_SIZE=$(du -h "$APK" | cut -f1)" >> "$GITHUB_ENV"
+          echo "APK generated successfully"
+          ls -lh "$APK"
 
-          echo "APK successfully generated: $APK"
-
-      - name: Upload PocketLinux APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: PocketLinux-ARM64
