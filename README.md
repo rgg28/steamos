@@ -1,69 +1,96 @@
+# PocketLinux 0.5.0
 
-# PocketLinux
+PocketLinux es un proyecto Android independiente para ejecutar
+aplicaciones Linux x86_64 sobre dispositivos ARM64.
 
-Independent ARM64 gaming runtime for Android.
+No está basado en Winlator, DroidDeck ni GameNative.
 
-## Build targets
+## Arquitectura
 
-### Android application
-- Native Android ARM64 application.
-- Vulkan hardware detection.
-- Android storage access through SAF.
-- Native C++ JNI layer.
-- GitHub Actions APK build.
+Android ARM64
+    |
+    +-- PRoot (compilado para Android)
+    |
+    +-- Debian ARM64 / glibc
+          |
+          +-- Box64
+          |     |
+          |     +-- Aplicaciones Linux x86_64
+          |     +-- Steam
+          |
+          +-- Wine x86_64
+          |
+          +-- Proton (administrado por Steam)
 
-### Linux ARM64 compatibility component
-- Box64 built from the official upstream source.
-- ARM64 dynamic recompiler enabled.
-- Linux ARM64 target.
-- Built separately from the Android APK.
+## Componentes
 
-## Architecture
+- Debian ARM64.
+- PRoot y su loader.
+- Box64 ARM64 con Dynarec.
+- Wine x86_64.
+- Steam para Linux x86_64.
+- Preparación para integrar Proton.
+- Preparación para integrar Vulkan y controladores gráficos.
 
-PocketLinux is an independent implementation.
+## Instalación
 
-It does not integrate Winlator, DroidDeck or GameNative.
-It does not use QEMU as an execution engine.
+1. Compilar el proyecto mediante GitHub Actions.
+2. Descargar el APK generado como artefacto.
+3. Instalar PocketLinux en Android.
+4. Abrir la aplicación.
+5. Pulsar "Instalar entorno Linux".
 
-Technology components are built independently.
+La aplicación descarga Debian ARM64 y prepara sus componentes.
 
-## Runtime integration status
+## Directorios
 
-| Component | Status |
+Los archivos del entorno se almacenan en:
+
+    files/pocketlinux/
+        bin/
+        debian/
+        tmp/
+
+Los binarios Android se incorporan al APK desde:
+
+    app/src/main/assets/runtime/
+
+## Estado
+
+| Componente | Estado |
 |---|---|
-| Android ARM64 app | Build configured |
-| Vulkan detection | Implemented |
-| Box64 Linux ARM64 | Build configured |
-| Linux ARM64 userspace | Not integrated |
-| glibc runtime | Not integrated |
-| Wine | Not integrated |
-| Proton | Not integrated |
-| DXVK | Not integrated |
-| VKD3D-Proton | Not integrated |
-| Steam client | Not integrated |
-| Android audio bridge | Not integrated |
-| Android input bridge | Not integrated |
+| Interfaz Android simplificada | Implementada |
+| Descarga de Debian ARM64 | Implementada |
+| Extracción del rootfs | Implementada |
+| PRoot Android | Compilación configurada |
+| Loader y bibliotecas PRoot | Compilación configurada |
+| Box64 ARM64 | Compilación configurada |
+| Dynarec ARM64 | Habilitado |
+| Instalación de Steam | Configurada |
+| Instalación de Wine x86_64 | Configurada |
+| Proton | Pendiente de integración y pruebas |
+| Turnip | Pendiente |
+| DXVK | Pendiente |
+| VKD3D-Proton | Pendiente |
+| Servidor gráfico Android | Pendiente |
+| Biblioteca de juegos del almacenamiento | Pendiente de integración |
 
-## Important
+## Limitaciones
 
-The Box64 artifact is a Linux ARM64 executable.
-It is not an Android executable and cannot be launched
-directly by the current APK.
+La instalación de los paquetes no garantiza que Steam pueda mostrar
+su interfaz ni ejecutar juegos.
 
-It requires a compatible Linux ARM64 userspace,
-glibc libraries and filesystem environment.
+Para ello todavía se necesita integrar un servidor gráfico compatible
+con Android, un puente Vulkan funcional y las capas de traducción
+gráfica correspondientes.
 
-The Android SAF folder URI is not a POSIX mount.
-Game files are not copied or duplicated by the
-storage diagnostic.
+El acceso directo a la biblioteca del almacenamiento compartido
+también necesita integración de permisos y montaje.
 
-## Build
+## Compilación
 
-Run the GitHub Actions workflow:
+El workflow:
 
-PocketLinux ARM64 Build
+    .github/workflows/build-android.yml
 
-Artifacts:
-
-- PocketLinux-Android-ARM64
-- PocketLinux-Box64-Linux-ARM64
+genera el APK de depuración y lo publica como artefacto de GitHub Actions.
