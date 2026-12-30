@@ -1,4 +1,4 @@
-name: Build PocketLinux Android
+name: Build PocketLinux
 
 on:
   push:
@@ -13,13 +13,74 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build APK
-    runs-on: ubuntu-22.04
+  build-box64:
+    name: Compile Box64 for ARM64
+    runs-on: ubuntu-24.04-arm
 
     steps:
-      - name: Checkout repository
+      - name: Checkout PocketLinux
         uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            git \
+            ninja-build \
+            pkg-config
+
+      - name: Clone Box64
+        run: |
+          git clone --depth 1 https://github.com/ptitSeb/box64.git box64-src
+
+      - name: Configure Box64
+        run: |
+          cmake -S box64-src -B box64-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DARM64=1 \
+            -DARM_DYNAREC=ON \
+            -DBAD_SIGNAL=ON
+
+      - name: Compile Box64
+        run: |
+          cmake --build box64-build --parallel "$(nproc)"
+
+      - name: Package Box64
+        run: |
+          mkdir -p app/src/main/assets/runtime
+          install -m 0755 box64-build/box64 \
+            app/src/main/assets/runtime/box64
+
+          file app/src/main/assets/runtime/box64
+          readelf -h app/src/main/assets/runtime/box64
+
+      - name: Upload Box64 runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketlinux-box64-arm64
+          path: app/src/main/assets/runtime/box64
+          if-no-files-found: error
+          retention-days: 14
+
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-22.04
+    needs: build-box64
+
+    steps:
+      - name: Checkout PocketLinux
+        uses: actions/checkout@v4
+
+      - name: Download Box64 runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: pocketlinux-box64-arm64
+          path: app/src/main/assets/runtime
+
+      - name: Set Box64 permissions
+        run: chmod 755 app/src/main/assets/runtime/box64
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -27,10 +88,8 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configure Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: ''
 
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses || true
@@ -41,29 +100,36 @@ jobs:
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
-            "ndk;27.2.12479018"
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
 
-      - name: Install Gradle 8.9
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Verify build environment
+      - name: Validate project
         run: |
-          java -version
-          gradle --version
           test -f settings.gradle.kts
           test -f build.gradle.kts
           test -f app/build.gradle.kts
+          test -f app/src/main/cpp/CMakeLists.txt
+          test -f app/src/main/assets/runtime/box64
 
       - name: Build debug APK
         run: |
           gradle --no-daemon clean assembleDebug
 
-      - name: Upload APK
+      - name: Build release APK
+        run: |
+          gradle --no-daemon assembleRelease
+
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: PocketLinux-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: PocketLinux-Android
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
