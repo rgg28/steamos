@@ -60,7 +60,7 @@ jobs:
 
           echo "Using: $SDKMANAGER"
 
-          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses
+          "$SDKMANAGER" --sdk_root="$SDK" --licenses < /dev/null
 
           "$SDKMANAGER" --sdk_root="$SDK" --install \
             "platform-tools"
