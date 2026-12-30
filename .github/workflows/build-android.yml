@@ -2,88 +2,179 @@ name: Build PocketLinux
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  ANDROID_NDK_VERSION: 27.2.12479018
+  ANDROID_API: 29
+  BOX64_REPO: https://github.com/ptitSeb/box64.git
+  PROOT_REPO: https://github.com/termux/proot.git
+  DXVK_REPO: https://github.com/doitsujin/dxvk.git
+  VKD3D_REPO: https://github.com/HansKristian-Work/vkd3d-proton.git
+
 jobs:
-  build-box64:
-    name: Compile Box64 for ARM64
+  build-runtime:
+    name: Build ARM64 runtime
     runs-on: ubuntu-24.04-arm
 
     steps:
-      - name: Checkout PocketLinux
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential \
-            cmake \
-            git \
-            ninja-build \
-            pkg-config
+            build-essential cmake ninja-build git pkg-config \
+            autoconf automake libtool gettext \
+            python3 python3-pip python3-mako \
+            meson ninja-build bison flex \
+            libtalloc-dev libarchive-dev \
+            zlib1g-dev libssl-dev \
+            libxcb1-dev libx11-dev libxext-dev \
+            libxrandr-dev libxrender-dev \
+            libvulkan-dev glslang-tools \
+            spirv-tools wine64
 
-      - name: Clone Box64
+      - name: Prepare runtime directories
         run: |
-          git clone --depth 1 https://github.com/ptitSeb/box64.git box64-src
+          mkdir -p app/src/main/assets/runtime
+          mkdir -p app/src/main/assets/runtime/proot-libs
+          mkdir -p app/src/main/assets/runtime/wine
+          mkdir -p app/src/main/assets/runtime/proton
+          mkdir -p app/src/main/assets/runtime/dxvk
+          mkdir -p app/src/main/assets/runtime/vkd3d
+          mkdir -p app/src/main/assets/runtime/turnip
 
-      - name: Configure Box64
+      - name: Build Box64
         run: |
+          git clone --depth 1 "$BOX64_REPO" box64-src
           cmake -S box64-src -B box64-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DARM64=1 \
             -DARM_DYNAREC=ON \
             -DBAD_SIGNAL=ON
-
-      - name: Compile Box64
-        run: |
           cmake --build box64-build --parallel "$(nproc)"
-
-      - name: Package Box64
-        run: |
-          mkdir -p app/src/main/assets/runtime
           install -m 0755 box64-build/box64 \
             app/src/main/assets/runtime/box64
 
-          file app/src/main/assets/runtime/box64
-          readelf -h app/src/main/assets/runtime/box64
+      - name: Build PRoot
+        run: |
+          git clone --depth 1 "$PROOT_REPO" proot-src
+          cd proot-src
+          ./bootstrap.sh
+          ./configure --prefix=/usr
+          make -j"$(nproc)"
+          install -D -m 0755 src/proot \
+            ../app/src/main/assets/runtime/proot
+          find src -type f -name 'proot-loader*' -print
 
-      - name: Upload Box64 runtime
+          LOADER="$(find src -type f -name 'proot-loader' | head -n 1)"
+          test -n "$LOADER"
+          install -m 0755 "$LOADER" \
+            ../app/src/main/assets/runtime/proot-loader
+
+      - name: Package PRoot libraries
+        run: |
+          ldd app/src/main/assets/runtime/proot \
+            > proot-dependencies.txt || true
+
+          while read -r library; do
+            case "$library" in
+              /*)
+                if [ -f "$library" ]; then
+                  cp -L "$library" \
+                    app/src/main/assets/runtime/proot-libs/
+                fi
+                ;;
+            esac
+          done < <(
+            ldd app/src/main/assets/runtime/proot |
+            awk '{for(i=1;i<=NF;i++) if ($i ~ /^\//) print $i}'
+          )
+
+          find app/src/main/assets/runtime/proot-libs \
+            -type f -exec chmod 644 {} \;
+
+      - name: Build DXVK
+        run: |
+          git clone --depth 1 "$DXVK_REPO" dxvk-src
+          cd dxvk-src
+          ./package-release.sh master ../dxvk-package --no-package
+          cd ..
+          mkdir -p app/src/main/assets/runtime/dxvk
+          cp -a dxvk-package/. \
+            app/src/main/assets/runtime/dxvk/
+
+      - name: Build VKD3D-Proton
+        run: |
+          git clone --depth 1 "$VKD3D_REPO" vkd3d-src
+          cd vkd3d-src
+          ./package-release.sh --no-package
+          cd ..
+          mkdir -p app/src/main/assets/runtime/vkd3d
+          find vkd3d-src -type f \
+            \( -name '*.dll' -o -name '*.so' \) \
+            -exec cp --parents {} \
+              app/src/main/assets/runtime/vkd3d/ \;
+
+      - name: Package runtime metadata
+        run: |
+          cat > app/src/main/assets/runtime/manifest.json <<'EOF'
+          {
+            "architecture": "arm64-v8a",
+            "emulation": "box64",
+            "container": "proot",
+            "graphics": {
+              "dxvk": true,
+              "vkd3d": true,
+              "turnip": false
+            },
+            "wine": false,
+            "proton": false,
+            "steam": false
+          }
+          EOF
+
+          chmod 755 app/src/main/assets/runtime/box64
+          chmod 755 app/src/main/assets/runtime/proot
+          chmod 755 app/src/main/assets/runtime/proot-loader
+
+          test -s app/src/main/assets/runtime/box64
+          test -s app/src/main/assets/runtime/proot
+          test -s app/src/main/assets/runtime/proot-loader
+
+      - name: Upload runtime bundle
         uses: actions/upload-artifact@v4
         with:
-          name: pocketlinux-box64-arm64
-          path: app/src/main/assets/runtime/box64
+          name: pocketlinux-arm64-runtime
+          path: app/src/main/assets/runtime/
           if-no-files-found: error
           retention-days: 14
 
   build-android:
-    name: Build Android APK
+    name: Build PocketLinux APK
     runs-on: ubuntu-22.04
-    needs: build-box64
+    needs: build-runtime
 
     steps:
-      - name: Checkout PocketLinux
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download Box64 runtime
+      - name: Download runtime
         uses: actions/download-artifact@v4
         with:
-          name: pocketlinux-box64-arm64
+          name: pocketlinux-arm64-runtime
           path: app/src/main/assets/runtime
 
-      - name: Set Box64 permissions
-        run: chmod 755 app/src/main/assets/runtime/box64
-
-      - name: Set up JDK
-        uses: actions/setup-java@v4
+      - name: Set up Java
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -91,16 +182,14 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Install Android SDK packages
+      - name: Install Android SDK
         run: |
+          yes | sdkmanager --licenses || true
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
-            "ndk;27.2.12479018" \
+            "ndk;${ANDROID_NDK_VERSION}" \
             "cmake;3.22.1"
 
       - name: Set up Gradle
@@ -108,23 +197,31 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Validate project
+      - name: Validate runtime
         run: |
-          test -f settings.gradle.kts
-          test -f build.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/cpp/CMakeLists.txt
-          test -f app/src/main/assets/runtime/box64
+          set -eux
+          test -s app/src/main/assets/runtime/box64
+          test -s app/src/main/assets/runtime/proot
+          test -s app/src/main/assets/runtime/proot-loader
+          test -f app/src/main/assets/runtime/manifest.json
+          test -d app/src/main/assets/runtime/proot-libs
 
       - name: Build debug APK
-        run: |
-          gradle --no-daemon clean assembleDebug
+        run: gradle --no-daemon clean assembleDebug
 
       - name: Build release APK
-        run: |
-          gradle --no-daemon assembleRelease
+        run: gradle --no-daemon assembleRelease
 
-      - name: Upload APKs
+      - name: Verify APK contents
+        run: |
+          set -eux
+          APK=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -f "$APK"
+          unzip -l "$APK" | grep 'assets/runtime/box64'
+          unzip -l "$APK" | grep 'assets/runtime/proot'
+          unzip -l "$APK" | grep 'assets/runtime/proot-loader'
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: PocketLinux-Android
