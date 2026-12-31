@@ -121,7 +121,7 @@ class MainActivity : Activity() {
         )
 
         val scroll = ScrollView(this).apply {
-            fillViewport = true
+            isFillViewport = true
             addView(root)
         }
 
@@ -241,12 +241,17 @@ class MainActivity : Activity() {
         Thread {
             val result = runtime.launchSteam()
 
+            val message = result.fold(
+                onSuccess = { process ->
+                    "Proceso Steam iniciado. PID: ${process.pid()}"
+                },
+                onFailure = { error ->
+                    "Steam: ${error.message ?: error.javaClass.simpleName}"
+                }
+            )
+
             runOnUiThread {
-                log(
-                    result.getOrElse {
-                        "Steam: ${it.message}"
-                    }
-                )
+                log(message)
             }
         }.start()
     }
