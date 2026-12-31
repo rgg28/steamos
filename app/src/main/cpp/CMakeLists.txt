@@ -15,25 +15,22 @@ target_compile_features(
     cxx_std_17
 )
 
-find_library(log-lib log)
-find_library(android-lib android)
-find_library(vulkan-lib vulkan)
+target_compile_options(
+    pocketlinux
+    PRIVATE
+    -Wall
+    -Wextra
+    -Wno-unused-parameter
+)
+
+find_library(log-lib log REQUIRED)
+find_library(android-lib android REQUIRED)
+find_library(vulkan-lib vulkan REQUIRED)
 
 target_link_libraries(
     pocketlinux
+    PRIVATE
     ${log-lib}
     ${android-lib}
+    ${vulkan-lib}
 )
-
-if(vulkan-lib)
-    target_link_libraries(
-        pocketlinux
-        ${vulkan-lib}
-    )
-
-    target_compile_definitions(
-        pocketlinux
-        PRIVATE
-        POCKETLINUX_HAS_VULKAN=1
-    )
-endif()
