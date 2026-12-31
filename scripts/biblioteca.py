@@ -12,7 +12,18 @@ if not filtro:
 t = t.replace(filtro[0], "")
 nueva = f'''<activity android:name="com.winlator.LibraryActivity"
             android:theme="@style/AppThemeDark"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden"
             android:exported="true">{filtro[0]}
         </activity>
         <activity android:name="com.winlator.MainActivity"'''
 m.write_text(t.replace('<activity android:name="com.winlator.MainActivity"', nueva, 1))
+
+# Permite que la biblioteca haga la instalación inicial
+i = app / "java/com/winlator/xenvironment/RootFSInstaller.java"
+t = i.read_text()
+for metodo in ("install", "installIfNeeded"):
+    t, n = re.subn(rf"void {metodo}\(final MainActivity activity\)",
+                   f"void {metodo}(final androidx.appcompat.app.AppCompatActivity activity)", t)
+    if n != 1:
+        sys.exit("El instalador cambió")
+i.write_text(t)
