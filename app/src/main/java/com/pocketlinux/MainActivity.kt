@@ -243,7 +243,7 @@ class MainActivity : Activity() {
 
             val message = result.fold(
                 onSuccess = { process ->
-                    "Proceso Steam iniciado. PID: ${process.pid()}"
+                    "Proceso Steam iniciado."
                 },
                 onFailure = { error ->
                     "Steam: ${error.message ?: error.javaClass.simpleName}"
