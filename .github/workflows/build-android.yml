@@ -67,11 +67,32 @@ jobs:
           mkdir -p app/src/main/assets/runtime/vkd3d
           mkdir -p app/src/main/assets/runtime/turnip
 
-      - name: Build Box64 for Android ARM64
+      - name: Download Box64
+        run: |
+          git clone --depth 1 "$BOX64_REPO" box64-src
+
+      - name: Patch Box64 for Android NDK
         run: |
           set -eux
 
-          git clone --depth 1 "$BOX64_REPO" box64-src
+          SOURCE="box64-src/src/libtools/myalign32.c"
+
+          test -f "$SOURCE"
+
+          # obstack.h is not provided by Android Bionic/NDK.
+          # This translation unit does not use obstack declarations.
+          sed -i \
+            '/^[[:space:]]*#include[[:space:]]*<obstack\.h>[[:space:]]*$/d' \
+            "$SOURCE"
+
+          if grep -n 'obstack.h' "$SOURCE"; then
+            echo "obstack.h include was not removed"
+            exit 1
+          fi
+
+      - name: Build Box64 for Android ARM64
+        run: |
+          set -eux
 
           cmake -S box64-src -B box64-build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
@@ -80,14 +101,15 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DARM64=1 \
             -DARM_DYNAREC=ON \
-            -DBAD_SIGNAL=ON \
-            -DCMAKE_INSTALL_PREFIX=/usr
+            -DBAD_SIGNAL=ON
 
           cmake --build box64-build \
             --parallel "$(nproc)"
 
           BOX64_BIN="$(find box64-build -type f -name box64 -perm -111 | head -n 1)"
+
           test -n "$BOX64_BIN"
+
           install -D -m 0755 "$BOX64_BIN" \
             app/src/main/assets/runtime/box64
 
@@ -102,7 +124,6 @@ jobs:
           cd proot-builder
 
           export ANDROID_NDK_HOME="$ANDROID_NDK_HOME"
-          export NDK="$ANDROID_NDK_HOME"
           export ABIS="arm64-v8a"
           export JOBS="$(nproc)"
 
