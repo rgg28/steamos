@@ -5,6 +5,8 @@
 #include <mutex>
 #include <string>
 
+#include "pocketlinux_native.h"
+
 #define TAG "PocketLinuxNative"
 
 static std::mutex g_mutex;
@@ -19,19 +21,33 @@ Java_com_pocketlinux_NativeBridge_attachSurface(
     jobject,
     jobject surface
 ) {
-    ANativeWindow* next = ANativeWindow_fromSurface(env, surface);
+    if (surface == nullptr) return JNI_FALSE;
 
+    ANativeWindow* next = ANativeWindow_fromSurface(env, surface);
     if (!next) return JNI_FALSE;
 
-    std::lock_guard<std::mutex> lock(g_mutex);
+    pl_stop_vulkan();
 
-    if (g_window) {
-        ANativeWindow_release(g_window);
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+
+        if (g_window) {
+            ANativeWindow_release(g_window);
+        }
+
+        g_window = next;
+        g_width = ANativeWindow_getWidth(next);
+        g_height = ANativeWindow_getHeight(next);
     }
 
-    g_window = next;
-    g_width = ANativeWindow_getWidth(g_window);
-    g_height = ANativeWindow_getHeight(g_window);
+    if (!pl_start_vulkan(next)) {
+        __android_log_print(
+            ANDROID_LOG_ERROR,
+            TAG,
+            "No se pudo iniciar el presentador Vulkan"
+        );
+        return JNI_FALSE;
+    }
 
     return JNI_TRUE;
 }
@@ -42,12 +58,17 @@ Java_com_pocketlinux_NativeBridge_detachSurface(
     JNIEnv*,
     jobject
 ) {
+    pl_stop_vulkan();
+
     std::lock_guard<std::mutex> lock(g_mutex);
 
     if (g_window) {
         ANativeWindow_release(g_window);
         g_window = nullptr;
     }
+
+    g_width = 0;
+    g_height = 0;
 }
 
 extern "C"
@@ -69,17 +90,23 @@ Java_com_pocketlinux_NativeBridge_runtimeInfo(
     JNIEnv* env,
     jobject
 ) {
-    std::string result = "Native ARM64 bridge: ";
+    std::string result;
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
 
-        result += g_window ? "surface conectada" : "surface desconectada";
+        result = g_window
+            ? "ANativeWindow conectada"
+            : "ANativeWindow desconectada";
+
         result += "; resolución ";
         result += std::to_string(g_width);
         result += "x";
         result += std::to_string(g_height);
     }
+
+    result += "\n";
+    result += pl_vulkan_status();
 
     return env->NewStringUTF(result.c_str());
 }
@@ -97,7 +124,7 @@ Java_com_pocketlinux_NativeBridge_touch(
     __android_log_print(
         ANDROID_LOG_DEBUG,
         TAG,
-        "Touch: action=%d x=%.1f y=%.1f pointer=%d",
+        "Touch action=%d x=%.1f y=%.1f pointer=%d",
         action, x, y, pointer
     );
 }
@@ -115,7 +142,7 @@ Java_com_pocketlinux_NativeBridge_axis(
     __android_log_print(
         ANDROID_LOG_DEBUG,
         TAG,
-        "Gamepad: %.3f %.3f %.3f %.3f",
+        "Gamepad %.3f %.3f %.3f %.3f",
         x, y, rx, ry
     );
 }
@@ -131,7 +158,7 @@ Java_com_pocketlinux_NativeBridge_key(
     __android_log_print(
         ANDROID_LOG_DEBUG,
         TAG,
-        "Key: code=%d down=%d",
+        "Key code=%d down=%d",
         code, down
     );
 
