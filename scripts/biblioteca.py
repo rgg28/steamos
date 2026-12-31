@@ -27,3 +27,9 @@ for metodo in ("install", "installIfNeeded"):
     if n != 1:
         sys.exit("El instalador cambió")
 i.write_text(t)
+# Nunca se inicia el escritorio de Windows
+x = app / "java/com/winlator/XServerDisplayActivity.java"
+t, n = re.subn(r"String desktopName = [^;]*;", 'String desktopName = "nogui";', x.read_text())
+if n != 1:
+    sys.exit("No se encontró el escritorio")
+x.write_text(t)
