@@ -1,0 +1,49 @@
+name: APK liviano
+on:
+  workflow_dispatch:
+    inputs:
+      nombre:
+        description: "Nombre de tu app"
+        default: Portal
+      perfil:
+        description: "compatible o minimo (sin DirectX nativo)"
+        type: choice
+        options: [compatible, minimo]
+        default: compatible
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: brunodev85/winlator-app
+          ref: 6179f856dc9b16f6c632e4d9ca2691180af0d181
+          path: src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      # Conserva la firma para poder actualizar sin desinstalar
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: firma-debug-v1
+      - name: NDK y CMake
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;24.0.8215888" "cmake;3.22.1" "platforms;android-35"
+      - name: Adelgazar
+        run: python3 scripts/adelgazar.py src "${{ inputs.perfil }}"
+      - name: Marca propia
+        env:
+          NOMBRE: ${{ inputs.nombre }}
+        run: python3 scripts/marca.py src "$NOMBRE"
+      - name: Biblioteca
+        run: python3 scripts/biblioteca.py src
+      - name: Compilar
+        working-directory: src
+        run: bash gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ inputs.perfil }}
+          path: src/app/build/outputs/apk/debug/*.apk
