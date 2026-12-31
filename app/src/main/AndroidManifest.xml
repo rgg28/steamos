@@ -1,4 +1,3 @@
-<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -9,23 +8,25 @@
 
     <uses-feature
         android:name="android.hardware.vulkan.version"
+        android:version="0x00400000"
         android:required="false" />
 
     <uses-feature
-        android:name="android.hardware.vulkan.level"
+        android:name="android.hardware.gamepad"
         android:required="false" />
 
     <application
         android:allowBackup="false"
         android:label="PocketLinux"
-        android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="false">
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:usesCleartextTraffic="false"
+        android:extractNativeLibs="true">
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:exported="true"
-            android:screenOrientation="sensorLandscape">
+            android:screenOrientation="landscape">
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
