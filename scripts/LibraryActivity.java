@@ -47,6 +47,12 @@ public class LibraryActivity extends AppCompatActivity {
         LinearLayout.LayoutParams ancho = new LinearLayout.LayoutParams(0, -2, 1);
         ancho.setMargins(dp(16), 0, dp(16), 0);
         barra.addView(buscar, ancho);
+        Button agregar = new Button(this);
+        agregar.setText("+ Agregar");
+        agregar.setOnClickListener(v -> {
+            if (tienePermiso()) explorar(Environment.getExternalStorageDirectory());
+        });
+        barra.addView(agregar);
         titulo.setOnLongClickListener(v -> {
             startActivity(new Intent(this, MainActivity.class));
             return true;
@@ -117,16 +123,63 @@ public class LibraryActivity extends AppCompatActivity {
         int w = anchoPantalla / columnas - dp(12);
         rejilla.setColumnCount(columnas);
 
-        File[] carpetas = JUEGOS.listFiles(File::isDirectory);
-        if (carpetas == null || carpetas.length == 0) {
-            aviso.setText("Pon cada juego en su carpeta dentro de Juegos/.");
-            return;
-        }
-        aviso.setText("Toca para jugar. Mantén pulsado para elegir el ejecutable.");
-        Arrays.sort(carpetas, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        Set<File> carpetas = new TreeSet<>((a, b) -> {
+            int r = a.getName().compareToIgnoreCase(b.getName());
+            return r != 0 ? r : a.compareTo(b);
+        });
+        File[] enJuegos = JUEGOS.listFiles(File::isDirectory);
+        if (enJuegos != null) carpetas.addAll(Arrays.asList(enJuegos));
+        for (String ruta : agregados()) carpetas.add(new File(ruta));
+
+        aviso.setText(carpetas.isEmpty() ? "Toca + Agregar y elige el .exe de un juego." : "Toca para jugar. Mantén pulsado para cambiar o quitar.");
         for (File carpeta : carpetas) {
             if (carpeta.getName().toLowerCase().contains(filtro)) agregar(carpeta, w);
         }
+    }
+
+    private Set<String> agregados() {
+        return new HashSet<>(getPreferences(MODE_PRIVATE).getStringSet("agregados", new HashSet<>()));
+    }
+
+    private void explorar(File dir) {
+        List<File> opciones = new ArrayList<>();
+        List<String> nombres = new ArrayList<>();
+        File[] hijos = dir.listFiles(f -> f.isDirectory() || f.getName().toLowerCase().endsWith(".exe"));
+        if (hijos != null) {
+            Arrays.sort(hijos);
+            for (File f : hijos) {
+                opciones.add(f);
+                nombres.add(f.isDirectory() ? f.getName() + "/" : f.getName());
+            }
+        }
+        File padre = dir.getParentFile();
+        if (padre != null && padre.canRead()) {
+            opciones.add(0, padre);
+            nombres.add(0, "../ (subir)");
+        }
+        // La primera ruta es la memoria interna; las demás son microSD o USB
+        File[] unidades = getExternalFilesDirs(null);
+        for (int i = 1; i < unidades.length; i++) {
+            if (unidades[i] == null) continue;
+            String raiz = unidades[i].getPath().split("/Android/")[0];
+            opciones.add(new File(raiz));
+            nombres.add("Tarjeta o USB: " + raiz);
+        }
+        new AlertDialog.Builder(this).setTitle(dir.getPath())
+            .setItems(nombres.toArray(new String[0]), (d, i) -> {
+                File elegido = opciones.get(i);
+                if (elegido.isDirectory()) explorar(elegido);
+                else guardar(elegido);
+            })
+            .setNegativeButton("Cancelar", null).show();
+    }
+
+    private void guardar(File exe) {
+        String carpeta = exe.getParent();
+        Set<String> lista = agregados();
+        lista.add(carpeta);
+        getPreferences(MODE_PRIVATE).edit().putStringSet("agregados", lista).putString(carpeta, exe.getPath()).apply();
+        cargar();
     }
 
     private void agregar(File carpeta, int w) {
@@ -177,7 +230,7 @@ public class LibraryActivity extends AppCompatActivity {
         }
         List<File> exes = new ArrayList<>();
         buscarExe(carpeta, 3, exes);
-        if (exes.isEmpty()) {
+        if (exes.isEmpty() && !agregados().contains(carpeta.getPath())) {
             Toast.makeText(this, "No hay ningún .exe", Toast.LENGTH_LONG).show();
             return;
         }
@@ -187,6 +240,12 @@ public class LibraryActivity extends AppCompatActivity {
             .setItems(nombres, (d, i) -> {
                 prefs.edit().putString(carpeta.getPath(), exes.get(i).getPath()).apply();
                 jugar(exes.get(i));
+            })
+            .setNeutralButton(agregados().contains(carpeta.getPath()) ? "Quitar" : null, (d, i) -> {
+                Set<String> lista = agregados();
+                lista.remove(carpeta.getPath());
+                prefs.edit().putStringSet("agregados", lista).remove(carpeta.getPath()).apply();
+                cargar();
             }).show();
     }
 
