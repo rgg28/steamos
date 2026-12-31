@@ -1,22 +1,30 @@
 package com.winlator;
 
-import android.app.*;
+import android.Manifest;
+import android.app.AlertDialog;
 import android.content.*;
+import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.os.*;
 import android.text.*;
 import android.view.*;
 import android.widget.*;
+import androidx.appcompat.app.AppCompatActivity;
 import com.winlator.container.ContainerManager;
+import com.winlator.xenvironment.RootFS;
+import com.winlator.xenvironment.RootFSInstaller;
+import org.json.JSONObject;
 import java.io.File;
 import java.util.*;
 
-public class LibraryActivity extends Activity {
+public class LibraryActivity extends AppCompatActivity {
     private static final File JUEGOS = new File(Environment.getExternalStorageDirectory(), "Juegos");
     private GridLayout rejilla;
     private TextView aviso;
     private String filtro = "";
+    private static boolean instalando;
+    private boolean creando;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -39,10 +47,10 @@ public class LibraryActivity extends Activity {
         LinearLayout.LayoutParams ancho = new LinearLayout.LayoutParams(0, -2, 1);
         ancho.setMargins(dp(16), 0, dp(16), 0);
         barra.addView(buscar, ancho);
-        Button ajustes = new Button(this);
-        ajustes.setText("Ajustes");
-        ajustes.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)));
-        barra.addView(ajustes);
+        titulo.setOnLongClickListener(v -> {
+            startActivity(new Intent(this, MainActivity.class));
+            return true;
+        });
         raiz.addView(barra);
 
         aviso = texto("", 14, 0xff8a93a6);
@@ -67,7 +75,39 @@ public class LibraryActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (tienePermiso()) preparar();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int codigo, String[] permisos, int[] resultados) {
+        super.onRequestPermissionsResult(codigo, permisos, resultados);
+        if (tienePermiso(false)) preparar();
+        else aviso.setText("Sin permiso de almacenamiento no puedo ver tus juegos. Actívalo en los ajustes de Android.");
+    }
+
+    private boolean tienePermiso() {
+        return tienePermiso(true);
+    }
+
+    private boolean tienePermiso(boolean pedir) {
+        String permiso = Manifest.permission.WRITE_EXTERNAL_STORAGE;
+        if (checkSelfPermission(permiso) == PackageManager.PERMISSION_GRANTED) return true;
+        if (pedir && !instalando) requestPermissions(new String[]{permiso, Manifest.permission.READ_EXTERNAL_STORAGE}, 1);
+        return false;
+    }
+
+    private void preparar() {
+        JUEGOS.mkdirs();
+        if (!instalando && !sistemaListo()) {
+            instalando = true;
+            RootFSInstaller.installIfNeeded(this);
+        }
         cargar();
+    }
+
+    private boolean sistemaListo() {
+        RootFS rootFS = RootFS.find(this);
+        return rootFS.isValid() && rootFS.getVersion() >= RootFSInstaller.LATEST_VERSION;
     }
 
     private void cargar() {
@@ -79,7 +119,7 @@ public class LibraryActivity extends Activity {
 
         File[] carpetas = JUEGOS.listFiles(File::isDirectory);
         if (carpetas == null || carpetas.length == 0) {
-            aviso.setText("Pon cada juego en su carpeta dentro de Juegos/. La primera vez, toca Ajustes para dar permisos y crear un contenedor.");
+            aviso.setText("Pon cada juego en su carpeta dentro de Juegos/.");
             return;
         }
         aviso.setText("Toca para jugar. Mantén pulsado para elegir el ejecutable.");
@@ -160,14 +200,33 @@ public class LibraryActivity extends Activity {
     }
 
     private void jugar(File exe) {
-        ContainerManager manager = new ContainerManager(this);
-        if (manager.getContainers().isEmpty()) {
-            Toast.makeText(this, "Primero crea un contenedor", Toast.LENGTH_LONG).show();
-            startActivity(new Intent(this, MainActivity.class));
+        if (!sistemaListo()) {
+            Toast.makeText(this, "Aún se está instalando. Si falló, cierra y abre la app.", Toast.LENGTH_LONG).show();
             return;
         }
+        ContainerManager manager = new ContainerManager(this);
+        if (!manager.getContainers().isEmpty()) {
+            lanzar(exe, manager.getContainers().get(0).id);
+            return;
+        }
+        if (creando) return;
+        creando = true;
+        aviso.setText("Preparando el primer juego…");
+        JSONObject datos = new JSONObject();
+        try {
+            datos.put("name", "Juegos");
+        }
+        catch (org.json.JSONException e) {}
+        manager.createContainerAsync(datos, contenedor -> {
+            creando = false;
+            if (contenedor != null) lanzar(exe, contenedor.id);
+            else aviso.setText("No se pudo preparar el sistema.");
+        });
+    }
+
+    private void lanzar(File exe, int id) {
         Intent intent = new Intent(this, XServerDisplayActivity.class);
-        intent.putExtra("container_id", manager.getContainers().get(0).id);
+        intent.putExtra("container_id", id);
         intent.putExtra("exec_path", exe.getPath());
         startActivity(intent);
     }
