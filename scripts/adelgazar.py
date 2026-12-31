@@ -13,5 +13,5 @@ def cambiar(patron, funcion):
         sys.exit(f"El código de origen cambió, no se encontró: {patron}")
 
 # F: apunta a /storage/emulated/0/Juegos: se juega desde ahí, sin copiar.
-cambiar(r'(DEFAULT_DRIVES = [^;]*);', r'\1 + "F:/storage/emulated/0/Juegos";')
+cambiar(r'(DEFAULT_DRIVES = [^;]*);', r'\1 + "F:/storage/emulated/0/JuegosG:/storage";')
 c.write_text(texto)
