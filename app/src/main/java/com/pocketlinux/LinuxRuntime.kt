@@ -15,7 +15,6 @@ class LinuxRuntime(private val context: Context) {
 
     private val base = File(context.filesDir, "pocketlinux")
     private val rootfs = File(base, "debian")
-    private val bin = File(base, "bin")
     private val temp = File(base, "tmp")
 
     companion object {
@@ -25,31 +24,43 @@ class LinuxRuntime(private val context: Context) {
         private const val USER_AGENT = "PocketLinux/0.6.0"
     }
 
+    private fun proot(): File =
+        RuntimeAssets.nativeFile(context, "libproot.so")
+
+    private fun prootLoader(): File =
+        RuntimeAssets.nativeFile(context, "libproot-loader.so")
+
+    private fun box64(): File =
+        RuntimeAssets.nativeFile(context, "libbox64.so")
+
     fun isInstalled(): Boolean {
-        return File(rootfs, "usr/bin/bash").exists() &&
-            File(bin, "proot").canExecute() &&
-            File(bin, "proot-loader").exists() &&
-            File(bin, "box64").canExecute()
+        return try {
+            File(rootfs, "usr/bin/bash").isFile &&
+                proot().isFile &&
+                prootLoader().isFile &&
+                box64().isFile
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun install(progress: (String) -> Unit) {
         base.mkdirs()
-        bin.mkdirs()
         temp.mkdirs()
 
-        progress("Comprobando runtimes...")
+        progress("Comprobando runtimes Android ARM64...")
         RuntimeAssets.extract(context)
 
-        check(File(bin, "proot").canExecute()) {
-            "PRoot ARM64 no está instalado."
+        check(proot().isFile) {
+            "PRoot Android ARM64 no está disponible."
         }
 
-        check(File(bin, "proot-loader").exists()) {
-            "No se encontró proot-loader."
+        check(prootLoader().isFile) {
+            "No se encontró el loader de PRoot."
         }
 
-        check(File(bin, "box64").canExecute()) {
-            "Box64 ARM64 no está instalado."
+        check(box64().isFile) {
+            "Box64 Android ARM64 no está disponible."
         }
 
         if (!File(rootfs, "usr/bin/bash").exists()) {
@@ -68,9 +79,6 @@ class LinuxRuntime(private val context: Context) {
         }
 
         configureRootfs()
-
-        progress("Instalando Box64...")
-        installBox64()
 
         progress("Configurando arquitectura x86_64...")
         runGuest(
@@ -156,8 +164,7 @@ class LinuxRuntime(private val context: Context) {
         )
 
         File(base, "installed.version").writeText("0.6.0\n")
-
-        progress("Debian ARM64 y Box64 preparados.")
+        progress("Debian ARM64 preparado.")
     }
 
     fun execute(
@@ -168,6 +175,10 @@ class LinuxRuntime(private val context: Context) {
             "PocketLinux todavía no está instalado."
         }
 
+        require(command.isNotEmpty()) {
+            "El comando Linux está vacío."
+        }
+
         return runGuest(command, progress)
     }
 
@@ -176,13 +187,14 @@ class LinuxRuntime(private val context: Context) {
             "Primero instala el entorno Linux."
         }
 
-        progress("Instalando Wine x86_64...")
+        progress("Instalando Wine...")
         runGuest(
             listOf(
                 "/bin/bash",
                 "-lc",
                 """
                 set -e
+                dpkg --add-architecture i386
                 apt-get update
                 apt-get install -y wine wine64 wine32
                 """.trimIndent()
@@ -228,7 +240,7 @@ class LinuxRuntime(private val context: Context) {
             }
 
             throw IllegalStateException(
-                "No se encontró un rootfs Debian ARM64 en la publicación."
+                "No se encontró un rootfs Debian ARM64."
             )
         } finally {
             connection.disconnect()
@@ -271,25 +283,12 @@ class LinuxRuntime(private val context: Context) {
         )
     }
 
-    private fun installBox64() {
-        val source = File(bin, "box64")
-        val destination = File(rootfs, "usr/local/bin/box64")
-
-        check(source.isFile && source.length() > 0L) {
-            "No se encontró el binario Box64."
-        }
-
-        destination.parentFile?.mkdirs()
-        source.copyTo(destination, overwrite = true)
-
-        check(destination.setExecutable(true, false) || destination.canExecute()) {
-            "No se pudo habilitar Box64."
-        }
-    }
-
     private fun createProcess(command: List<String>): Process {
+        val prootFile = proot()
+        val loaderFile = prootLoader()
+
         val args = mutableListOf(
-            File(bin, "proot").absolutePath,
+            prootFile.absolutePath,
             "--link2symlink",
             "-0",
             "-r", rootfs.absolutePath,
@@ -306,13 +305,8 @@ class LinuxRuntime(private val context: Context) {
             .directory(base)
             .redirectErrorStream(true)
             .apply {
-                environment()["PROOT_LOADER"] =
-                    File(bin, "proot-loader").absolutePath
-
+                environment()["PROOT_LOADER"] = loaderFile.absolutePath
                 environment()["PROOT_TMP_DIR"] = temp.absolutePath
-
-                environment()["LD_LIBRARY_PATH"] =
-                    File(bin, "proot-libs").absolutePath
             }
             .start()
     }
