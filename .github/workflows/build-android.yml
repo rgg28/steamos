@@ -1,204 +1,59 @@
-name: Build PocketLinux
+name: PocketLinux Android Build
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - integration/full-runtime
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  ANDROID_NDK_VERSION: 27.2.12479018
-  BOX64_REPO: https://github.com/ptitSeb/box64.git
-  PROOT_REPO: https://github.com/green-green-avk/build-proot-android.git
-
 jobs:
-  build-runtime:
+  build:
+    name: Build ARM64 APK
     runs-on: ubuntu-24.04
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake ninja-build git curl wget \
-            tar gzip unzip file binutils make patch pkg-config
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-
-      - name: Install NDK
-        run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager --install \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;${ANDROID_NDK_VERSION}"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
-
-      - name: Prepare native directories
-        run: |
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-
-      - name: Build Box64 for Android ARM64
-        run: |
-          set -eux
-          git clone --depth 1 "$BOX64_REPO" box64-src
-
-          SOURCE="box64-src/src/libtools/myalign32.c"
-          if [ -f "$SOURCE" ]; then
-            sed -i '/^[[:space:]]*#include[[:space:]]*<obstack\.h>[[:space:]]*$/d' "$SOURCE"
-          fi
-
-          cmake -S box64-src -B box64-build -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-29 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DARM64=1 \
-            -DARM_DYNAREC=ON \
-            -DBAD_SIGNAL=ON
-
-          cmake --build box64-build --parallel "$(nproc)"
-
-          BOX64_BIN="$(find box64-build -type f -name box64 -perm -111 | head -n 1)"
-          test -n "$BOX64_BIN"
-          install -m 0755 "$BOX64_BIN" app/src/main/jniLibs/arm64-v8a/libbox64.so
-
-          readelf -h app/src/main/jniLibs/arm64-v8a/libbox64.so | grep -E 'Class:|Machine:'
-
-      - name: Build PRoot Android APK binaries
-        run: |
-          set -eux
-
-          git clone --depth 1 "$PROOT_REPO" proot-builder
-          cd proot-builder
-
-          # Configurar el NDK instalado por GitHub Actions.
-          sed -i \
-            "s|^NDK=.*|NDK=\"$ANDROID_NDK_HOME\"|" \
-            config
-
-          # Compilar exclusivamente ARM64.
-          sed -i "s|^ARCHS=.*|ARCHS='aarch64'|" config
-
-          ./get-talloc.sh
-          ./get-proot.sh
-          ./make-talloc-static.sh
-          ./make-proot.sh
-          ./make-proot-for-apk.sh
-
-          cd "$GITHUB_WORKSPACE"
-
-          PROOT_OUT="$GITHUB_WORKSPACE/proot-builder/build/root-aarch64-apk/bin"
-          test -d "$PROOT_OUT"
-
-          for name in libproot.so libproot-loader.so libproot-userland.so; do
-            test -s "$PROOT_OUT/$name"
-            install -m 0755 "$PROOT_OUT/$name" \
-              app/src/main/jniLibs/arm64-v8a/"$name"
-          done
-
-          for name in libproot.so libproot-loader.so libproot-userland.so; do
-            readelf -h "app/src/main/jniLibs/arm64-v8a/$name" | grep -E 'Class:|Machine:'
-          done
-
-      - name: Create runtime manifest
-        run: |
-          mkdir -p app/src/main/assets/runtime
-          cat > app/src/main/assets/runtime/manifest.json <<'EOF'
-          {
-            "architecture": "arm64-v8a",
-            "android_api": 29,
-            "container": "proot",
-            "emulation": "box64",
-            "proot_android_apk": true,
-            "wine": false,
-            "proton": false,
-            "steam": false,
-            "turnip": false,
-            "dxvk": false,
-            "vkd3d": false
-          }
-          EOF
-
-      - name: Upload runtime
-        uses: actions/upload-artifact@v4
-        with:
-          name: pocketlinux-arm64-runtime
-          path: |
-            app/src/main/jniLibs/arm64-v8a/
-            app/src/main/assets/runtime/
-          if-no-files-found: error
-
-  build-android:
-    runs-on: ubuntu-22.04
-    needs: build-runtime
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download runtime
-        uses: actions/download-artifact@v4
-        with:
-          name: pocketlinux-arm64-runtime
-          path: app/src/main/
-
-      - name: Set up Java
-        uses: actions/setup-java@v5
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK
+      - name: Install SDK and NDK
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager --install \
+          sdkmanager \
+            "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
-            "ndk;${ANDROID_NDK_VERSION}" \
+            "ndk;27.2.12479018" \
             "cmake;3.22.1"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Validate native runtime
+      - name: Validate source tree
         run: |
-          set -eux
-          for name in libbox64.so libproot.so libproot-loader.so libproot-userland.so; do
-            test -s "app/src/main/jniLibs/arm64-v8a/$name"
-          done
+          test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
+          test -f app/src/main/cpp/CMakeLists.txt
+          test -f app/src/main/cpp/runtime_bridge.cpp
+          test -f app/src/main/cpp/vulkan_bridge.cpp
 
       - name: Build APK
         run: |
-          gradle --no-daemon clean assembleDebug assembleRelease
-
-      - name: Verify APK
-        run: |
-          set -eux
-          APK="$(find app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
-          test -n "$APK"
-          unzip -l "$APK" | grep 'lib/arm64-v8a/libbox64.so'
-          unzip -l "$APK" | grep 'lib/arm64-v8a/libproot.so'
-          unzip -l "$APK" | grep 'lib/arm64-v8a/libproot-loader.so'
-          unzip -l "$APK" | grep 'lib/arm64-v8a/libproot-userland.so'
+          chmod +x gradlew
+          ./gradlew --no-daemon clean assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PocketLinux-Android
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+          name: PocketLinux-ARM64-debug
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 14
