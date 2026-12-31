@@ -1,15 +1,10 @@
-name: APK liviano
+name: Compilar APK
 on:
   workflow_dispatch:
     inputs:
       nombre:
         description: "Nombre de tu app"
         default: Portal
-      perfil:
-        description: "compatible o minimo (sin DirectX nativo)"
-        type: choice
-        options: [compatible, minimo]
-        default: compatible
 
 jobs:
   apk:
@@ -32,8 +27,8 @@ jobs:
           key: firma-debug-v1
       - name: NDK y CMake
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;24.0.8215888" "cmake;3.22.1" "platforms;android-35"
-      - name: Adelgazar
-        run: python3 scripts/adelgazar.py src "${{ inputs.perfil }}"
+      - name: Unidad de juegos
+        run: python3 scripts/adelgazar.py src
       - name: Marca propia
         env:
           NOMBRE: ${{ inputs.nombre }}
@@ -45,5 +40,5 @@ jobs:
         run: bash gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: app-${{ inputs.perfil }}
+          name: app-portal
           path: src/app/build/outputs/apk/debug/*.apk
