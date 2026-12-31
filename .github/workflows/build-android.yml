@@ -14,14 +14,12 @@ env:
   ANDROID_NDK_VERSION: 27.2.12479018
   ANDROID_API: 29
   BOX64_REPO: https://github.com/ptitSeb/box64.git
-  PROOT_REPO: https://github.com/termux/proot.git
-  DXVK_REPO: https://github.com/doitsujin/dxvk.git
-  VKD3D_REPO: https://github.com/HansKristian-Work/vkd3d-proton.git
+  PROOT_BUILDER_REPO: https://github.com/daryan044/tessera-linux.git
 
 jobs:
   build-runtime:
-    name: Build ARM64 runtime
-    runs-on: ubuntu-24.04-arm
+    name: Build Android ARM64 runtime
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -31,124 +29,135 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential cmake ninja-build git pkg-config \
-            autoconf automake libtool gettext \
-            python3 python3-pip python3-mako \
-            meson ninja-build bison flex \
-            libtalloc-dev libarchive-dev \
-            zlib1g-dev libssl-dev \
-            libxcb1-dev libx11-dev libxext-dev \
-            libxrandr-dev libxrender-dev \
-            libvulkan-dev glslang-tools \
-            spirv-tools wine64
+            build-essential \
+            cmake \
+            ninja-build \
+            git \
+            curl \
+            tar \
+            unzip \
+            file \
+            python3 \
+            make \
+            patch \
+            binutils \
+            pkg-config
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android NDK
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;3.22.1"
+
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Prepare runtime directories
         run: |
           mkdir -p app/src/main/assets/runtime
-          mkdir -p app/src/main/assets/runtime/proot-libs
           mkdir -p app/src/main/assets/runtime/wine
           mkdir -p app/src/main/assets/runtime/proton
           mkdir -p app/src/main/assets/runtime/dxvk
           mkdir -p app/src/main/assets/runtime/vkd3d
           mkdir -p app/src/main/assets/runtime/turnip
 
-      - name: Build Box64
+      - name: Build Box64 for Android ARM64
         run: |
+          set -eux
+
           git clone --depth 1 "$BOX64_REPO" box64-src
+
           cmake -S box64-src -B box64-build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
             -DCMAKE_BUILD_TYPE=Release \
             -DARM64=1 \
             -DARM_DYNAREC=ON \
-            -DBAD_SIGNAL=ON
-          cmake --build box64-build --parallel "$(nproc)"
-          install -m 0755 box64-build/box64 \
+            -DBAD_SIGNAL=ON \
+            -DCMAKE_INSTALL_PREFIX=/usr
+
+          cmake --build box64-build \
+            --parallel "$(nproc)"
+
+          BOX64_BIN="$(find box64-build -type f -name box64 -perm -111 | head -n 1)"
+          test -n "$BOX64_BIN"
+          install -D -m 0755 "$BOX64_BIN" \
             app/src/main/assets/runtime/box64
 
-      - name: Build PRoot
+          file app/src/main/assets/runtime/box64
+
+      - name: Build PRoot for Android ARM64
         run: |
-          git clone --depth 1 "$PROOT_REPO" proot-src
-          cd proot-src
-          ./bootstrap.sh
-          ./configure --prefix=/usr
-          make -j"$(nproc)"
-          install -D -m 0755 src/proot \
-            ../app/src/main/assets/runtime/proot
-          find src -type f -name 'proot-loader*' -print
+          set -eux
 
-          LOADER="$(find src -type f -name 'proot-loader' | head -n 1)"
-          test -n "$LOADER"
-          install -m 0755 "$LOADER" \
-            ../app/src/main/assets/runtime/proot-loader
+          git clone --depth 1 "$PROOT_BUILDER_REPO" proot-builder
 
-      - name: Package PRoot libraries
+          cd proot-builder
+
+          export ANDROID_NDK_HOME="$ANDROID_NDK_HOME"
+          export NDK="$ANDROID_NDK_HOME"
+          export ABIS="arm64-v8a"
+          export JOBS="$(nproc)"
+
+          bash scripts/proot/build.sh
+
+          test -s app/src/main/jniLibs/arm64-v8a/libproot.so
+          test -s app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets/runtime"
+
+          install -m 0755 \
+            app/src/main/jniLibs/arm64-v8a/libproot.so \
+            "$GITHUB_WORKSPACE/app/src/main/assets/runtime/proot"
+
+          install -m 0755 \
+            app/src/main/jniLibs/arm64-v8a/libproot-loader.so \
+            "$GITHUB_WORKSPACE/app/src/main/assets/runtime/proot-loader"
+
+          cd "$GITHUB_WORKSPACE"
+
+          file app/src/main/assets/runtime/proot
+          file app/src/main/assets/runtime/proot-loader
+
+      - name: Verify native runtime
         run: |
-          ldd app/src/main/assets/runtime/proot \
-            > proot-dependencies.txt || true
-
-          while read -r library; do
-            case "$library" in
-              /*)
-                if [ -f "$library" ]; then
-                  cp -L "$library" \
-                    app/src/main/assets/runtime/proot-libs/
-                fi
-                ;;
-            esac
-          done < <(
-            ldd app/src/main/assets/runtime/proot |
-            awk '{for(i=1;i<=NF;i++) if ($i ~ /^\//) print $i}'
-          )
-
-          find app/src/main/assets/runtime/proot-libs \
-            -type f -exec chmod 644 {} \;
-
-      - name: Build DXVK
-        run: |
-          git clone --depth 1 "$DXVK_REPO" dxvk-src
-          cd dxvk-src
-          ./package-release.sh master ../dxvk-package --no-package
-          cd ..
-          mkdir -p app/src/main/assets/runtime/dxvk
-          cp -a dxvk-package/. \
-            app/src/main/assets/runtime/dxvk/
-
-      - name: Build VKD3D-Proton
-        run: |
-          git clone --depth 1 "$VKD3D_REPO" vkd3d-src
-          cd vkd3d-src
-          ./package-release.sh --no-package
-          cd ..
-          mkdir -p app/src/main/assets/runtime/vkd3d
-          find vkd3d-src -type f \
-            \( -name '*.dll' -o -name '*.so' \) \
-            -exec cp --parents {} \
-              app/src/main/assets/runtime/vkd3d/ \;
-
-      - name: Package runtime metadata
-        run: |
-          cat > app/src/main/assets/runtime/manifest.json <<'EOF'
-          {
-            "architecture": "arm64-v8a",
-            "emulation": "box64",
-            "container": "proot",
-            "graphics": {
-              "dxvk": true,
-              "vkd3d": true,
-              "turnip": false
-            },
-            "wine": false,
-            "proton": false,
-            "steam": false
-          }
-          EOF
-
-          chmod 755 app/src/main/assets/runtime/box64
-          chmod 755 app/src/main/assets/runtime/proot
-          chmod 755 app/src/main/assets/runtime/proot-loader
+          set -eux
 
           test -s app/src/main/assets/runtime/box64
           test -s app/src/main/assets/runtime/proot
           test -s app/src/main/assets/runtime/proot-loader
+
+          readelf -h app/src/main/assets/runtime/box64
+          readelf -h app/src/main/assets/runtime/proot
+          readelf -h app/src/main/assets/runtime/proot-loader
+
+      - name: Create runtime manifest
+        run: |
+          cat > app/src/main/assets/runtime/manifest.json <<'EOF'
+          {
+            "architecture": "arm64-v8a",
+            "android_api": 29,
+            "emulation": "box64",
+            "container": "proot",
+            "proot_loader": true,
+            "wine": false,
+            "proton": false,
+            "steam": false,
+            "graphics": {
+              "vulkan": true,
+              "turnip": false,
+              "dxvk": false,
+              "vkd3d": false
+            }
+          }
+          EOF
 
       - name: Upload runtime bundle
         uses: actions/upload-artifact@v4
@@ -200,26 +209,36 @@ jobs:
       - name: Validate runtime
         run: |
           set -eux
+
           test -s app/src/main/assets/runtime/box64
           test -s app/src/main/assets/runtime/proot
           test -s app/src/main/assets/runtime/proot-loader
-          test -f app/src/main/assets/runtime/manifest.json
-          test -d app/src/main/assets/runtime/proot-libs
+          test -s app/src/main/assets/runtime/manifest.json
 
       - name: Build debug APK
-        run: gradle --no-daemon clean assembleDebug
+        run: |
+          gradle --no-daemon clean assembleDebug
 
       - name: Build release APK
-        run: gradle --no-daemon assembleRelease
+        run: |
+          gradle --no-daemon assembleRelease
 
-      - name: Verify APK contents
+      - name: Verify APK
         run: |
           set -eux
-          APK=app/build/outputs/apk/release/app-release-unsigned.apk
+
+          find app/build/outputs/apk -name '*.apk' -type f
+
+          APK="$(find app/build/outputs/apk/release \
+            -name '*.apk' -type f | head -n 1)"
+
+          test -n "$APK"
           test -f "$APK"
+
           unzip -l "$APK" | grep 'assets/runtime/box64'
           unzip -l "$APK" | grep 'assets/runtime/proot'
           unzip -l "$APK" | grep 'assets/runtime/proot-loader'
+          unzip -l "$APK" | grep 'assets/runtime/manifest.json'
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
