@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Hace que la biblioteca sea la pantalla de inicio."""
+import pathlib, re, shutil, sys
+
+app = pathlib.Path(sys.argv[1]) / "app/src/main"
+shutil.copy(pathlib.Path(__file__).with_name("LibraryActivity.java"), app / "java/com/winlator")
+m = app / "AndroidManifest.xml"
+t = m.read_text()
+filtro = re.search(r"\s*<intent-filter>(?:(?!</intent-filter>).)*category\.LAUNCHER.*?</intent-filter>", t, re.S)
+if not filtro:
+    sys.exit("No se encontró la pantalla de inicio")
+t = t.replace(filtro[0], "")
+nueva = f'''<activity android:name="com.winlator.LibraryActivity"
+            android:theme="@style/AppThemeDark"
+            android:exported="true">{filtro[0]}
+        </activity>
+        <activity android:name="com.winlator.MainActivity"'''
+m.write_text(t.replace('<activity android:name="com.winlator.MainActivity"', nueva, 1))
