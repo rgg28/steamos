@@ -20,8 +20,17 @@ class GameSurface(
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        NativeBridge.attachSurface(holder.surface)
-        onEvent("Superficie gráfica conectada")
+        val attached = runCatching {
+            NativeBridge.attachSurface(holder.surface)
+        }.getOrDefault(false)
+
+        onEvent(
+            if (attached) {
+                "Superficie Android conectada al presentador Vulkan"
+            } else {
+                "Error: no se pudo iniciar la presentación Vulkan"
+            }
+        )
     }
 
     override fun surfaceChanged(
@@ -31,19 +40,25 @@ class GameSurface(
         height: Int
     ) {
         NativeBridge.resize(width, height)
+        onEvent("Superficie: ${width}x${height}")
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         NativeBridge.detachSurface()
-        onEvent("Superficie gráfica desconectada")
+        onEvent("Superficie Vulkan desconectada")
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val index = event.actionIndex.coerceIn(
+            0,
+            (event.pointerCount - 1).coerceAtLeast(0)
+        )
+
         val pointer = if (event.pointerCount > 0) {
-            event.getPointerId(
-                event.actionIndex.coerceAtMost(event.pointerCount - 1)
-            )
-        } else 0
+            event.getPointerId(index)
+        } else {
+            0
+        }
 
         NativeBridge.touch(
             event.actionMasked,
@@ -51,12 +66,18 @@ class GameSurface(
             event.y,
             pointer
         )
+
         return true
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (event.source and InputDevice.SOURCE_JOYSTICK ==
-            InputDevice.SOURCE_JOYSTICK
+        val joystick =
+            event.source and InputDevice.SOURCE_JOYSTICK ==
+                InputDevice.SOURCE_JOYSTICK
+
+        if (
+            joystick &&
+            event.action == MotionEvent.ACTION_MOVE
         ) {
             NativeBridge.axis(
                 event.getAxisValue(MotionEvent.AXIS_X),
