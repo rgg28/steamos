@@ -1,125 +1,59 @@
 package com.pocketlinux
 
 import android.app.Activity
-import android.os.Bundle
+import android.content.Intent
 import android.graphics.Color
+import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
     private lateinit var runtime: LinuxRuntime
     private lateinit var status: TextView
-    private lateinit var log: TextView
-    private lateinit var progress: ProgressBar
+    private lateinit var library: TextView
+    private lateinit var output: TextView
+    private lateinit var surface: GameSurface
 
-    private lateinit var installButton: Button
-    private lateinit var wineButton: Button
-    private lateinit var terminalButton: Button
-    private lateinit var vulkanButton: Button
-
-    private val executor = Executors.newSingleThreadExecutor()
-
-    private external fun nativeVulkanInfo(): String
-    private external fun nativeRuntimeInfo(): String
-
-    companion object {
-        init {
-            System.loadLibrary("pocketlinux")
-        }
-    }
+    private val audio = AudioBridge()
+    private val pickLibraryCode = 4101
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         runtime = LinuxRuntime(this)
+        RuntimeAssets.ensureLayout(this)
 
-        createScreen()
+        buildInterface()
         refreshStatus()
-
-        appendLog(nativeRuntimeInfo())
     }
 
-    private fun createScreen() {
+    private fun buildInterface() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 32, 24, 24)
-            setBackgroundColor(Color.rgb(17, 19, 24))
+            setPadding(16, 12, 16, 12)
+            setBackgroundColor(Color.rgb(13, 17, 23))
         }
 
-        val title = TextView(this).apply {
-            text = "PocketLinux"
-            textSize = 30f
+        val header = TextView(this).apply {
+            text = "POCKETLINUX"
+            textSize = 24f
             setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(4, 4, 4, 12)
         }
 
-        status = TextView(this).apply {
-            textSize = 14f
-            setTextColor(Color.LTGRAY)
-            setPadding(0, 12, 0, 20)
-        }
+        root.addView(header)
 
-        progress = ProgressBar(
-            this,
-            null,
-            android.R.attr.progressBarStyleHorizontal
-        ).apply {
-            isIndeterminate = true
-            visibility = ProgressBar.GONE
+        surface = GameSurface(this) { message ->
+            log(message)
         }
-
-        installButton = createButton("Instalar entorno Linux") {
-            installEnvironment()
-        }
-
-        wineButton = createButton("Instalar Wine") {
-            installWine()
-        }
-
-        terminalButton = createButton("Abrir terminal Linux") {
-            openTerminal()
-        }
-
-        vulkanButton = createButton("Detectar GPU Vulkan") {
-            detectVulkan()
-        }
-
-        val logTitle = TextView(this).apply {
-            text = "Registro"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            setPadding(0, 20, 0, 8)
-        }
-
-        log = TextView(this).apply {
-            text = "PocketLinux iniciado."
-            textSize = 12f
-            setTextColor(Color.rgb(210, 215, 225))
-            setTextIsSelectable(true)
-            setPadding(12, 12, 12, 12)
-            setBackgroundColor(Color.rgb(29, 32, 39))
-        }
-
-        val scroll = ScrollView(this).apply {
-            addView(log)
-        }
-
-        root.addView(title)
-        root.addView(status)
-        root.addView(progress)
-        root.addView(installButton)
-        root.addView(wineButton)
-        root.addView(terminalButton)
-        root.addView(vulkanButton)
-        root.addView(logTitle)
 
         root.addView(
-            scroll,
+            surface,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -127,10 +61,97 @@ class MainActivity : Activity() {
             )
         )
 
-        setContentView(root)
+        status = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.rgb(190, 205, 220))
+            setPadding(4, 10, 4, 8)
+        }
+
+        root.addView(status)
+
+        library = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.LTGRAY)
+            text = StorageAccess.describe(this@MainActivity)
+        }
+
+        root.addView(library)
+
+        output = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(150, 190, 160))
+            setPadding(4, 8, 4, 8)
+            text = "PocketLinux iniciado."
+        }
+
+        root.addView(output)
+
+        addButtonRow(
+            root,
+            button("Biblioteca de juegos") { chooseLibrary() },
+            button("Vulkan / GPU") { detectVulkan() }
+        )
+
+        addButtonRow(
+            root,
+            button("Estado del runtime") { refreshStatus() },
+            button("Terminal Linux") { executeShell() }
+        )
+
+        addButtonRow(
+            root,
+            button("Iniciar audio") {
+                val result = audio.start()
+                log(
+                    if (result) "AudioTrack iniciado"
+                    else "Error iniciando AudioTrack"
+                )
+            },
+            button("Detener runtime") {
+                runtime.stop()
+                audio.stop()
+                log("Runtime y audio detenidos")
+            }
+        )
+
+        addButtonRow(
+            root,
+            button("Steam") { launchSteam() },
+            button("Actualizar estado") { refreshStatus() }
+        )
+
+        val scroll = ScrollView(this).apply {
+            fillViewport = true
+            addView(root)
+        }
+
+        setContentView(scroll)
     }
 
-    private fun createButton(
+    private fun addButtonRow(
+        parent: LinearLayout,
+        first: Button,
+        second: Button
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        val params = LinearLayout.LayoutParams(
+            0,
+            48,
+            1f
+        ).apply {
+            setMargins(3, 3, 3, 3)
+        }
+
+        row.addView(first, params)
+        row.addView(second, params)
+
+        parent.addView(row)
+    }
+
+    private fun button(
         label: String,
         action: () -> Unit
     ): Button {
@@ -141,119 +162,105 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun installEnvironment() {
-        runBackground("Instalando PocketLinux...") {
-            runtime.install { message ->
-                appendLogMain(message)
-            }
-
-            appendLogMain("Instalación del entorno completada.")
+    private fun chooseLibrary() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
         }
+
+        startActivityForResult(intent, pickLibraryCode)
     }
 
-    private fun installWine() {
-        runBackground("Instalando Wine...") {
-            runtime.installWine { message ->
-                appendLogMain(message)
-            }
-
-            appendLogMain("Wine instalado.")
-        }
-    }
-
-    private fun openTerminal() {
-        runBackground("Iniciando terminal Linux...") {
-            runtime.execute(
-                listOf(
-                    "/bin/bash",
-                    "-lc",
-                    "uname -a; echo; cat /etc/os-release; echo; /usr/bin/box64 --version || true"
-                )
-            ) { message ->
-                appendLogMain(message)
-            }
-        }
-    }
-
-    private fun detectVulkan() {
-        appendLog(nativeVulkanInfo())
-    }
-
-    private fun runBackground(
-        message: String,
-        task: () -> Unit
+    @Deprecated("Activity result compatibility")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
     ) {
-        setBusy(true)
-        appendLog(message)
+        super.onActivityResult(requestCode, resultCode, data)
 
-        executor.execute {
-            try {
-                task()
-
-                runOnUiThread {
-                    refreshStatus()
-                    setBusy(false)
-                }
-            } catch (error: Exception) {
-                runOnUiThread {
-                    appendLog(
-                        "ERROR: ${error.message ?: error.javaClass.simpleName}"
-                    )
-                    refreshStatus()
-                    setBusy(false)
+        if (
+            requestCode == pickLibraryCode &&
+            resultCode == RESULT_OK
+        ) {
+            data?.data?.let { uri ->
+                runCatching {
+                    StorageAccess.saveTree(this, uri)
+                    library.text = StorageAccess.describe(this)
+                    log("Biblioteca vinculada mediante SAF")
+                }.onFailure {
+                    log("Error SAF: ${it.message}")
                 }
             }
         }
     }
 
     private fun refreshStatus() {
-        val installed = runtime.isInstalled()
+        val inventory = runtime.inventory()
 
-        status.text = if (installed) {
-            "Debian ARM64 · Box64 · Entorno instalado"
-        } else {
-            "Entorno Linux no instalado"
-        }
-
-        installButton.isEnabled = !installed
-        wineButton.isEnabled = installed
-        terminalButton.isEnabled = installed
-
-        installButton.text = if (installed) {
-            "Entorno instalado"
-        } else {
-            "Instalar entorno Linux"
+        status.text = buildString {
+            append(runtime.status())
+            append("\n")
+            append(inventory.summary())
+            append("\n")
+            append(NativeBridge.runtimeInfo())
         }
     }
 
-    private fun setBusy(busy: Boolean) {
-        progress.visibility =
-            if (busy) ProgressBar.VISIBLE else ProgressBar.GONE
+    private fun detectVulkan() {
+        Thread {
+            val result = NativeBridge.vulkanInfo()
 
-        installButton.isEnabled =
-            !busy && !runtime.isInstalled()
-
-        wineButton.isEnabled =
-            !busy && runtime.isInstalled()
-
-        terminalButton.isEnabled =
-            !busy && runtime.isInstalled()
-
-        vulkanButton.isEnabled = !busy
+            runOnUiThread {
+                log(result)
+            }
+        }.start()
     }
 
-    private fun appendLog(message: String) {
-        log.append("\n$message")
+    private fun executeShell() {
+        Thread {
+            val result = runtime.startShell(
+                "/bin/sh -c 'id; uname -a'"
+            )
+
+            runOnUiThread {
+                log(
+                    result.getOrElse {
+                        "Error: ${it.message}"
+                    }
+                )
+                refreshStatus()
+            }
+        }.start()
     }
 
-    private fun appendLogMain(message: String) {
+    private fun launchSteam() {
+        Thread {
+            val result = runtime.launchSteam()
+
+            runOnUiThread {
+                log(
+                    result.getOrElse {
+                        "Steam: ${it.message}"
+                    }
+                )
+            }
+        }.start()
+    }
+
+    private fun log(message: String) {
         runOnUiThread {
-            appendLog(message)
+            output.text = "${output.text}\n$message"
         }
     }
 
     override fun onDestroy() {
-        executor.shutdownNow()
+        runtime.stop()
+        audio.stop()
+        NativeBridge.detachSurface()
         super.onDestroy()
     }
 }
