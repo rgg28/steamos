@@ -170,9 +170,11 @@ bloque("        conContenedor(id -> lanzar(exe, id));", "    private TextView te
         // Sin estas versiones Ludashi se cierra. También repara contenedores ya creados.
         if (c.getBox64Version() == null) c.setBox64Version(com.winlator.cmod.core.DefaultVersion.WOWBOX64);
         if (c.getFEXCoreVersion() == null) c.setFEXCoreVersion(com.winlator.cmod.core.DefaultVersion.FEXCORE);
-        // Adreno 619 no tiene VK_EXT_robustness2, que exige DXVK 2.x. Respeta lo que elijas después.
+        // Prueba A/B de WoW: fuerza WineD3D para aislar DXVK/Turnip.
+        // No cambia Proton, Box64, Turnip ni la resolución del contenedor.
+        c.setDXWrapper("wined3d");
         if (c.getDXWrapperConfig().isEmpty()) {
-            c.setDXWrapperConfig(Container.DEFAULT_DXWRAPPERCONFIG.replaceFirst("version=[^,]*", "version=1.10.3"));
+            c.setDXWrapperConfig(Container.DEFAULT_DXWRAPPERCONFIG);
         }
         c.saveData();
         File acceso = new File(getCacheDir(), "portal.desktop");
