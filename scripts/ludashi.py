@@ -50,6 +50,35 @@ class WowPortal {
 """)
 
 x = "java/com/winlator/cmod/XServerDisplayActivity.java"
+
+# Evita mezclar bibliotecas Zink con Freedreno/Gladio en el LD_LIBRARY_PATH.
+cambiar(x, """            com.winlator.cmod.contents.OpenGLDriverManager.ensureZinkFallback(this, imageFs.getLibDir());
+            File directory = new com.winlator.cmod.contents.OpenGLDriverManager(this).resolve(selectedDriver, version);""",
+"""            com.winlator.cmod.contents.OpenGLDriverManager manager =
+                    new com.winlator.cmod.contents.OpenGLDriverManager(this);
+            if ("zink".equals(selectedDriver)) {
+                com.winlator.cmod.contents.OpenGLDriverManager.ensureZinkFallback(this, imageFs.getLibDir());
+            } else {
+                // El fallback Zink global puede satisfacer dependencias Gallium
+                // de Freedreno con bibliotecas de otra compilación de Mesa.
+                File zink = manager.resolve("zink",
+                        com.winlator.cmod.contents.OpenGLDriverManager.BUNDLED).getCanonicalFile();
+                String[] aliases = {
+                    "libGL.so", "libGL.so.1", "libGL.so.1.5.0",
+                    "libglapi.so", "libglapi.so.0", "libglapi.so.0.0.0",
+                    "libgallium-24.3.0.so"
+                };
+                for (String name : aliases) {
+                    File alias = new File(imageFs.getLibDir(), name);
+                    if (java.nio.file.Files.isSymbolicLink(alias.toPath())) {
+                        File target = alias.getCanonicalFile();
+                        if (zink.equals(target.getParentFile())) {
+                            java.nio.file.Files.deleteIfExists(alias.toPath());
+                        }
+                    }
+                }
+            }
+            File directory = manager.resolve(selectedDriver, version);""")
 ancla = "inputControlsManager = new InputControlsManager(this);"
 cambiar(x, ancla, '''boolean esWow = shortcut != null && getExecutable().toLowerCase().startsWith("wow");
         if (esWow) {
