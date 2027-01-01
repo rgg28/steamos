@@ -1,0 +1,48 @@
+name: Prueba arm64ec FEXCore
+on:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: StevenMXZ/Winlator-Ludashi
+          ref: 638ed384180e1c99edbfa78d40c26b5e7c174211
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          path: portal
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: firma-debug-v1
+      - name: Herramientas nativas
+        run: bash .github/scripts/prepare-native-tools.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Lanzador incluido
+        run: bash .github/scripts/prepare-steam-launcher.sh
+      - name: Gradle
+        run: bash .github/scripts/prepare-gradle.sh
+      - name: Configuración de Portal
+        run: |
+          python3 portal/scripts/marca.py . Portal
+          python3 portal/scripts/ludashi.py .
+      - name: Compilar
+        run: >-
+          bash gradlew assembleDebug --no-daemon --max-workers=2
+          -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m"
+          -Pkotlin.compiler.execution.strategy=in-process
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-arm64ec-prueba
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
