@@ -280,6 +280,10 @@ cambiar("java/com/winlator/cmod/WowPortal.java", "class WowPortal {", """class W
             android.util.Log.w("Portal", "No se pudo escribir el registro", e);
         }
     }
+
+    static void registrarRed(String linea) {
+        registrar("WINE-NET: " + linea);
+    }
 """)
 cambiar("java/com/winlator/cmod/WowActivity.java", "public class WowActivity extends XServerDisplayActivity {\n",
         """public class WowActivity extends XServerDisplayActivity {
@@ -295,8 +299,20 @@ cambiar("java/com/winlator/cmod/WowActivity.java", "public class WowActivity ext
         super.onCreate(estado);
     }
 """)
+cambiar(x, "        if (overrideEnvVars != null) {\n            envVars.putAll(overrideEnvVars);\n            overrideEnvVars.clear();\n        }", "        if (overrideEnvVars != null) {\n            envVars.putAll(overrideEnvVars);\n            overrideEnvVars.clear();\n        }\n        if (this instanceof WowActivity) {\n            envVars.put(\"WINEDEBUG\", \"+timestamp,+winsock,+seh\");\n            WowPortal.registrar(\"Diagnóstico de red activo: WINEDEBUG=+timestamp,+winsock,+seh\");\n        }")
+
 cambiar(x, "ProcessHelper.removeAllDebugCallbacks();", """ProcessHelper.removeAllDebugCallbacks();
-        if (this instanceof WowActivity) ProcessHelper.addDebugCallback(WowPortal::registrar);""")
+        if (this instanceof WowActivity) ProcessHelper.addDebugCallback(linea -> {
+            String lower = linea.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains("winsock") || lower.contains("wsa") ||
+                    lower.contains("socket") || lower.contains("connect") ||
+                    lower.contains("connection") || lower.contains("recv") ||
+                    lower.contains("send") || lower.contains("shutdown") ||
+                    lower.contains("reset") || lower.contains("timed out") ||
+                    lower.contains("seh") || lower.contains("exception")) {
+                WowPortal.registrarRed(linea);
+            }
+        });""")
 cambiar(x, "guestProgramLauncherComponent.setTerminationCallback((status) -> runOnUiThread(this::exit));",
         """guestProgramLauncherComponent.setTerminationCallback((status) -> runOnUiThread(() -> {
             if (this instanceof WowActivity) WowPortal.registrar("Windows terminó con código " + status);
